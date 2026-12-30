@@ -6,6 +6,10 @@
   private keys, credentials and so on used to be copied into the store
   like any other file. New `ignore` option to add patterns or undo the
   defaults. History recorded before this is not deleted.
+- **Cleanup commands**: `:TimelinePrune` deletes old versions by count or
+  age, `:TimelineForget` erases one file's history, and
+  `:TimelineForgetIgnored` erases what was recorded for files that are now
+  ignored. New module `cleanup.lua`.
 - New `max_file_size` option, 1 MiB by default.
 - **Fixed history being lost with more than one Neovim open.** Saving at
   the same moment could drop the other's history or fail with

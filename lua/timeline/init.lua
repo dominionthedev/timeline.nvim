@@ -32,6 +32,7 @@
 
 local store = require("timeline.store")
 local index = require("timeline.index")
+local cleanup = require("timeline.cleanup")
 local correlate = require("timeline.correlate")
 local log = require("timeline.log")
 local paths = require("timeline.paths")
@@ -107,7 +108,13 @@ end
 ---@param bufnr integer
 ---@return boolean
 function M.has_unsaved_work(bufnr)
-  return vim.bo[bufnr].modified and store.hash(read_buffer_content(bufnr)) ~= checked_out[bufnr]
+  if not vim.bo[bufnr].modified then
+    return false
+  end
+  local hash = store.hash(read_buffer_content(bufnr))
+  -- A checked-out version may have been pruned since.
+  return hash ~= checked_out[bufnr]
+    or not store.has(resolve_root(vim.api.nvim_buf_get_name(bufnr)), hash)
 end
 
 --- Put a stored version in the working buffer. Nothing is written to disk,
@@ -247,7 +254,9 @@ local function commit_detached(bufnr, file_path, content, hash)
       if not index.create_branch(entry, name, d.hash, d.seq) then
         return false
       end
-      if hash ~= d.hash then
+      -- Unchanged content needs no commit of its own, unless the version
+      -- it came from has been pruned since.
+      if hash ~= d.hash or not log.find(d.root, d.timeline_id, tostring(d.seq)) then
         append_commit(d.root, entry, d.timeline_id, name, d.seq, file_path, content, hash)
       end
       return true
@@ -297,6 +306,11 @@ local function on_write(bufnr)
   local root = resolve_root(file_path)
   local hash = store.hash(content)
 
+  local d = detached[bufnr]
+  if d and not select(2, index.load(d.root))[d.timeline_id] then
+    -- Its history was erased, so there's nothing to branch off.
+    detached[bufnr] = nil
+  end
   if detached[bufnr] then
     commit_detached(bufnr, file_path, content, hash)
     return
@@ -600,6 +614,8 @@ local function branch_at(name, commit)
     local from = commit or index.branch_head(entry, index.current_branch(entry))
     if not from then
       err = "current branch has no commits yet -- save first"
+    elseif not log.find(timeline.root, timeline.id, tostring(from.seq)) then
+      err = ("version #%d no longer exists"):format(from.seq)
     elseif not index.create_branch(entry, name, from.hash, from.seq) then
       err = ("branch %q already exists"):format(name)
     end
@@ -676,6 +692,166 @@ function M.list_stashes()
     )
   end
   vim.notify(table.concat(lines, "\n"))
+end
+
+--- Ask before deleting, unless told not to.
+local function confirm_delete(prompt, skip, fn)
+  if skip then
+    fn()
+    return
+  end
+  -- Cancel first: pickers preselect the first item, and a stray <CR>
+  -- shouldn't delete anything. Prompts are short because pickers show them
+  -- as a window title and cut off what doesn't fit.
+  local delete = "Delete permanently"
+  vim.ui.select({ "Cancel", delete }, { prompt = prompt }, function(choice)
+    if choice == delete then
+      fn()
+    end
+  end)
+end
+
+local function plural(n, word)
+  return ("%d %s%s"):format(n, word, n == 1 and "" or "s")
+end
+
+local function format_size(bytes)
+  if bytes < 1024 then
+    return plural(bytes, "byte")
+  end
+  if bytes < 1024 * 1024 then
+    return ("%.1f KiB"):format(bytes / 1024)
+  end
+  return ("%.1f MiB"):format(bytes / 1024 / 1024)
+end
+
+local function forget(files)
+  -- The viewer may be showing one of the versions about to go.
+  viewer.close()
+  local freed = cleanup.forget(files)
+  announce_change()
+  return format_size(freed)
+end
+
+--- :TimelineForget[!] [path] -- erase everything recorded for a file. The
+--- file itself isn't touched.
+---@param path string|nil defaults to the current buffer's file
+---@param force boolean|nil don't ask
+function M.forget(path, force)
+  if path and path ~= "" then
+    path = vim.fn.fnamemodify(path, ":p")
+  else
+    leave_viewer()
+    path = vim.api.nvim_buf_get_name(0)
+  end
+  local files = cleanup.find(function(recorded)
+    return recorded == path
+  end)
+  if #files == 0 then
+    vim.notify("timeline.nvim: no history for " .. (path ~= "" and path or "this buffer"))
+    return
+  end
+
+  local versions = 0
+  for _, file in ipairs(files) do
+    versions = versions + file.count
+  end
+  local name = vim.fn.fnamemodify(path, ":~:.")
+  confirm_delete(
+    ("Erase %s (%s) from history?"):format(
+      vim.fn.fnamemodify(path, ":t"),
+      plural(versions, "version")
+    ),
+    force,
+    function()
+      local freed = forget(files)
+      vim.notify(
+        ("timeline.nvim: erased the history of %s, freed %s.%s"):format(
+          name,
+          freed,
+          ignored_by(path) and "" or " New saves are still recorded: see `ignore` to stop that"
+        )
+      )
+    end
+  )
+end
+
+--- :TimelineForgetIgnored[!] -- erase everything recorded, in any project,
+--- for files that are ignored now but weren't when they were saved.
+---@param force boolean|nil don't ask
+function M.forget_ignored(force)
+  local files = cleanup.find(ignored_by)
+  if #files == 0 then
+    vim.notify("timeline.nvim: nothing to forget -- no ignored file has history")
+    return
+  end
+
+  local lines = { "timeline.nvim: ignored files that have history:" }
+  for _, file in ipairs(files) do
+    table.insert(lines, ("  %s  (%s)"):format(file.path, plural(file.count, "version")))
+  end
+  vim.notify(table.concat(lines, "\n"))
+  confirm_delete(
+    ("Erase %s from history?"):format(plural(#files, "ignored file")),
+    force,
+    function()
+      local freed = forget(files)
+      vim.notify(
+        ("timeline.nvim: erased the history of %s, freed %s"):format(
+          plural(#files, "ignored file"),
+          freed
+        )
+      )
+    end
+  )
+end
+
+--- :TimelinePrune[!] {count}|{days}d -- drop old versions of every file in
+--- the current project.
+---@param limit string
+---@param force boolean|nil don't ask
+function M.prune(limit, force)
+  local count, unit = limit:match("^(%d+)(d?)$")
+  count = tonumber(count)
+  if not count or count < 1 then
+    vim.notify(
+      "timeline.nvim: expected how many versions to keep (20) or for how long (30d)",
+      vim.log.levels.ERROR
+    )
+    return
+  end
+  local keep = unit == "d" and { since = os.time() - count * 24 * 60 * 60 } or { count = count }
+
+  leave_viewer()
+  local file_path = vim.api.nvim_buf_get_name(0)
+  local project =
+    paths.project_root(file_path ~= "" and file_path or vim.fn.getcwd() .. "/any file")
+  local root = paths.store_dir(project)
+  local plan = cleanup.prune(root, keep, true)
+  if plan.versions == 0 then
+    vim.notify("timeline.nvim: nothing to prune in " .. vim.fn.fnamemodify(project, ":~"))
+    return
+  end
+
+  confirm_delete(
+    ("Delete %s of %s in %s?"):format(
+      plural(plan.versions, "old version"),
+      plural(plan.files, "file"),
+      vim.fn.fnamemodify(project, ":t")
+    ),
+    force,
+    function()
+      viewer.close()
+      local done = cleanup.prune(root, keep)
+      announce_change()
+      vim.notify(
+        ("timeline.nvim: deleted %s, freed %s"):format(
+          plural(done.versions, "old version"),
+          format_size(done.freed)
+        )
+      )
+    end
+  )
 end
 
 function M.setup(opts)
@@ -845,6 +1021,18 @@ function M.setup(opts)
   vim.api.nvim_create_user_command("TimelineStashShow", function(cmd_opts)
     M.view_stash(tonumber(cmd_opts.args))
   end, { nargs = 1 })
+
+  vim.api.nvim_create_user_command("TimelineForget", function(cmd_opts)
+    M.forget(cmd_opts.args, cmd_opts.bang)
+  end, { nargs = "?", bang = true, complete = "file" })
+
+  vim.api.nvim_create_user_command("TimelineForgetIgnored", function(cmd_opts)
+    M.forget_ignored(cmd_opts.bang)
+  end, { bang = true })
+
+  vim.api.nvim_create_user_command("TimelinePrune", function(cmd_opts)
+    M.prune(cmd_opts.args, cmd_opts.bang)
+  end, { nargs = 1, bang = true })
 
   vim.api.nvim_create_user_command("TimelineView", function()
     require("timeline.sidebar").toggle()

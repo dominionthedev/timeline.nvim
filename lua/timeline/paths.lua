@@ -100,4 +100,14 @@ function M.store_dir(real_project_root)
   return M.base_dir() .. "/" .. dirname
 end
 
+--- The store directory of every project there is history for.
+---@return string[]
+function M.all_store_dirs()
+  local dirs = {}
+  for _, dirname in pairs(load_meta()) do
+    table.insert(dirs, M.base_dir() .. "/" .. dirname)
+  end
+  return dirs
+end
+
 return M
