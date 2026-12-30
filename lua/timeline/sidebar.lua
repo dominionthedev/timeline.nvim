@@ -378,6 +378,7 @@ function M.open()
       wrap = false,
       signcolumn = "no",
       cursorline = true,
+      winfixwidth = true,
     },
   })
   split:mount()

@@ -47,6 +47,54 @@ h.assert_true(
 )
 h.assert_true(not vim.bo.buflisted, "the viewer stays out of the buffer list")
 
+-- Windows other plugins open meanwhile (which-key's float, a file explorer
+-- split) must not be pulled into the diff. They inherit options from the
+-- current window or the global values, so check from both sides of it.
+local function assert_outside_diff(win, what)
+  h.assert_true(not vim.wo[win].diff, what .. " isn't part of the diff")
+  h.assert_true(not vim.wo[win].scrollbind, what .. " doesn't scroll with it")
+end
+for _, enter in ipairs({ true, false }) do
+  local scratch = vim.api.nvim_create_buf(false, true)
+  local float = vim.api.nvim_open_win(scratch, enter, {
+    relative = "editor",
+    row = 1,
+    col = 1,
+    width = 10,
+    height = 3,
+    style = "minimal",
+  })
+  assert_outside_diff(float, "a float opened with enter=" .. tostring(enter))
+  vim.api.nvim_win_close(float, true)
+end
+h.assert_true(not vim.go.diff, "diff mode never becomes the default for new windows")
+
+-- A sidebar opening or closing beside the diff squeezes one pane; both
+-- should share the change. A resize by hand is left alone.
+local function widths()
+  return vim.api.nvim_win_get_width(viewer_win), vim.api.nvim_win_get_width(file_win)
+end
+local function assert_balanced(msg)
+  vim.cmd("redraw")
+  vim.api.nvim_exec_autocmds("WinResized", {})
+  vim.wait(30)
+  local a, b = widths()
+  h.assert_true(math.abs(a - b) <= 1, ("%s (%d/%d)"):format(msg, a, b))
+end
+vim.o.equalalways = false
+vim.cmd("topleft 20vnew")
+local side = vim.api.nvim_get_current_win()
+assert_outside_diff(side, "a sidebar split")
+assert_balanced("a sidebar opening keeps the panes even")
+vim.api.nvim_win_close(side, true)
+assert_balanced("...and so does it closing")
+vim.api.nvim_set_current_win(viewer_win)
+vim.api.nvim_win_set_width(viewer_win, 20)
+vim.api.nvim_exec_autocmds("WinResized", {})
+vim.wait(30)
+h.assert_eq(widths(), 20, "resizing a pane by hand sticks")
+vim.o.equalalways = true
+
 -- Another commit reuses the split, including when asked for from inside
 -- the viewer itself (where "the current file" is a timeline:// buffer).
 tl.view("2")

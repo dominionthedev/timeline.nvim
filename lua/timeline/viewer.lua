@@ -11,6 +11,8 @@
 -- Diff mode is entered with :diffthis / left with :diffoff, never by
 -- setting 'diff' directly: the option alone only colours lines, while the
 -- commands also bind scrolling and folds and restore both afterwards.
+-- Worse, `vim.wo[win].diff = true` sets the global value as well, so every
+-- window opened from then on (which-key, a file explorer) joins the diff.
 
 local M = {}
 
@@ -19,6 +21,7 @@ local M = {}
 ---@field file_win integer      the working file's window
 ---@field file_buf integer      what file_win showed when the diff began
 ---@field file_winbar string    file_win's own winbar, restored on close
+---@field total_width integer   both panes together, to notice outside resizes
 ---@field group integer         augroup watching both windows
 
 ---@type ViewerState|nil
@@ -76,6 +79,25 @@ function M.close()
   end
 end
 
+local function pane_widths(s)
+  return vim.api.nvim_win_get_width(s.win), vim.api.nvim_win_get_width(s.file_win)
+end
+
+--- Keep the panes even when something beside them opens or closes, which
+--- Neovim otherwise takes entirely out of the nearest one. Moving the
+--- divider by hand leaves the total unchanged, and is left alone.
+local function rebalance(s)
+  if not (valid(s.win) and valid(s.file_win)) then
+    return
+  end
+  local viewer_width, file_width = pane_widths(s)
+  local total = viewer_width + file_width
+  if total ~= s.total_width then
+    s.total_width = total
+    vim.api.nvim_win_set_width(s.win, math.floor(total / 2))
+  end
+end
+
 local function watch(s)
   -- Scheduled: these fire while Neovim is still mid-way through the window
   -- or buffer change that triggered them.
@@ -95,6 +117,14 @@ local function watch(s)
         close_soon()
       end
     end,
+  })
+  vim.api.nvim_create_autocmd("WinResized", {
+    group = s.group,
+    callback = vim.schedule_wrap(function()
+      if state == s then
+        rebalance(s)
+      end
+    end),
   })
   -- Either window moving on to a different buffer ends the comparison.
   vim.api.nvim_create_autocmd("BufWinEnter", {
@@ -166,6 +196,8 @@ function M.open(url, title)
 
   -- Only now: everything above is us changing windows, not the user.
   vim.api.nvim_clear_autocmds({ group = state.group })
+  local viewer_width, file_width = pane_widths(state)
+  state.total_width = viewer_width + file_width
   watch(state)
 end
 

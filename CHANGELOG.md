@@ -2,12 +2,17 @@
 
 ## Unreleased
 
+- **Fixed other windows being pulled into the diff.** With a diff open,
+  which-key, file explorers and anything else that opened a window were
+  diffed along with your file, painting everything as changed. Setting
+  `vim.wo[win].diff` also set the global default that new windows inherit.
 - **Fixed the diff view.** It set the `diff` option directly instead of
   using `:diffthis`, so it coloured lines but never linked scrolling or
   folded unchanged text. Each viewed commit also stacked another split,
   and closing one broke the rest. There is now a single viewer (new
   module `viewer.lua`): old version left, your file right, both labelled,
-  `q` to close, window options restored afterwards. Viewer buffers no
+  `q` to close, window options restored afterwards. The panes stay even
+  when a sidebar opens or closes next to them. Viewer buffers no
   longer show up in the buffer list.
 - Fixed `vim.text.diff` erroring on Neovim older than 0.12, which is what
   broke CI. CI now tests 0.10, 0.11 and stable, and a test that errors
