@@ -35,6 +35,7 @@ local index = require("timeline.index")
 local correlate = require("timeline.correlate")
 local log = require("timeline.log")
 local paths = require("timeline.paths")
+local viewer = require("timeline.viewer")
 
 local M = {}
 
@@ -53,10 +54,17 @@ local pending_renames = {}
 -- closing/editing the buffer away, in which case nothing was recorded.
 local detached = {}
 
--- Pairs a timeline:// viewer window to the original window it was
--- diffed against, purely so closing the viewer can turn diff mode back
--- off on the original instead of leaving it stuck in diff view.
-local diff_pairs = {}
+--- Tell listeners (the sidebar) that some timeline's history changed. An
+--- event rather than a direct call because saves can finish much later,
+--- once a branch-name or link prompt is answered.
+local function announce_change()
+  vim.api.nvim_exec_autocmds("User", { pattern = "TimelineChanged", modeline = false })
+end
+
+local function save_index(root, file_paths, timelines)
+  index.save(root, file_paths, timelines)
+  announce_change()
+end
 
 local function resolve_root(file_path)
   return paths.store_dir(paths.project_root(file_path))
@@ -171,7 +179,7 @@ local function commit_detached(bufnr, file_path, content, hash)
     index.create_branch(entry, name, d.hash, d.seq)
 
     if hash == d.hash then
-      index.save(d.root, file_paths, timelines)
+      save_index(d.root, file_paths, timelines)
     else
       local seq = index.next_seq(entry)
       store.put(d.root, content)
@@ -185,7 +193,7 @@ local function commit_detached(bufnr, file_path, content, hash)
       })
       index.set_branch_head(entry, name, hash, seq)
       entry.last_hash = hash
-      index.save(d.root, file_paths, timelines)
+      save_index(d.root, file_paths, timelines)
     end
 
     detached[bufnr] = nil
@@ -214,7 +222,7 @@ local function on_write(bufnr)
 
   if id then
     commit_to_timeline(root, timelines, id, file_path, content, hash)
-    index.save(root, file_paths, timelines)
+    save_index(root, file_paths, timelines)
     return
   end
 
@@ -223,7 +231,7 @@ local function on_write(bufnr)
   if decision.kind == "exact_match" then
     index.relink(file_paths, timelines, decision.timeline_id, file_path, hash)
     commit_to_timeline(root, timelines, decision.timeline_id, file_path, content, hash, true)
-    index.save(root, file_paths, timelines)
+    save_index(root, file_paths, timelines)
     return
   end
 
@@ -243,14 +251,14 @@ local function on_write(bufnr)
         local new_id = index.create(p, t, file_path, hash)
         commit_to_timeline(root, t, new_id, file_path, content, hash)
       end
-      index.save(root, p, t)
+      save_index(root, p, t)
     end)
     return
   end
 
   local new_id = index.create(file_paths, timelines, file_path, hash)
   commit_to_timeline(root, timelines, new_id, file_path, content, hash)
-  index.save(root, file_paths, timelines)
+  save_index(root, file_paths, timelines)
 end
 
 --- Handle an unambiguous rename: Neovim tells us the old and new name
@@ -269,7 +277,7 @@ local function on_rename(bufnr, old_path)
   end
 
   index.relink(file_paths, timelines, id, new_path, timelines[id].last_hash)
-  index.save(root, file_paths, timelines)
+  save_index(root, file_paths, timelines)
 end
 
 --- Resolve a ref (branch name, seq, or hash prefix) against a timeline.
@@ -338,7 +346,7 @@ function M.checkout(ref, force)
     local based_on = detached[bufnr] and detached[bufnr].seq
       or (index.branch_head(entry, index.current_branch(entry)) or {}).seq
     index.add_stash(entry, dirty_hash, based_on, file_path)
-    index.save(root, file_paths, timelines)
+    save_index(root, file_paths, timelines)
     vim.notify(
       "timeline.nvim: stashed unsaved changes (see :TimelineStashes) before checkout",
       vim.log.levels.WARN
@@ -355,7 +363,7 @@ function M.checkout(ref, force)
       return false
     end
     index.switch_branch(entry, branch_name)
-    index.save(root, file_paths, timelines)
+    save_index(root, file_paths, timelines)
     detached[bufnr] = nil
     set_buffer_content(bufnr, content)
     vim.bo[bufnr].modified = false
@@ -413,41 +421,13 @@ local function parse_timeline_url(name)
   return nil
 end
 
---- Open a read-only, diffed view of historical content in a split. Used
---- both for viewing a commit (content resolved via log.find) and for
---- recovering a stash (content resolved directly by hash) -- the window
---- mechanics are identical either way.
-local function open_diff_split(url, content, filetype_hint)
-  local original_win = vim.api.nvim_get_current_win()
-  vim.cmd("belowright vsplit " .. vim.fn.fnameescape(url))
-  local new_win = vim.api.nvim_get_current_win()
-  local new_buf = vim.api.nvim_get_current_buf()
-
-  vim.bo[new_buf].modifiable = true
-  vim.bo[new_buf].readonly = false
-  set_buffer_content(new_buf, content)
-  vim.bo[new_buf].buftype = "nofile"
-  vim.bo[new_buf].swapfile = false
-  vim.bo[new_buf].modifiable = false
-  vim.bo[new_buf].readonly = true
-  if filetype_hint then
-    vim.bo[new_buf].filetype = filetype_hint
+--- Run from inside the viewer, "this file" means the one being compared,
+--- not the timeline:// buffer.
+local function leave_viewer()
+  local file_win = viewer.file_win_for(vim.api.nvim_get_current_win())
+  if file_win then
+    vim.api.nvim_set_current_win(file_win)
   end
-
-  vim.wo[original_win].diff = true
-  vim.wo[new_win].diff = true
-  diff_pairs[new_win] = original_win
-
-  vim.api.nvim_create_autocmd("WinClosed", {
-    pattern = tostring(new_win),
-    once = true,
-    callback = function()
-      if vim.api.nvim_win_is_valid(original_win) then
-        vim.wo[original_win].diff = false
-      end
-      diff_pairs[new_win] = nil
-    end,
-  })
 end
 
 --- :TimelineShow {ref} -- open a read-only diffed view of a commit or
@@ -455,6 +435,7 @@ end
 --- counterpart to checkout(): looking vs. loading.
 ---@param ref string
 function M.view(ref)
+  leave_viewer()
   local timeline = M.current_timeline()
   if not timeline then
     vim.notify("timeline.nvim: no history for this file yet", vim.log.levels.INFO)
@@ -467,8 +448,7 @@ function M.view(ref)
     return
   end
 
-  local content = store.get(timeline.root, commit.hash)
-  if not content then
+  if not store.has(timeline.root, commit.hash) then
     vim.notify(
       "timeline.nvim: commit content missing from store (corrupt store?)",
       vim.log.levels.ERROR
@@ -477,8 +457,14 @@ function M.view(ref)
   end
 
   local url = build_timeline_url(timeline.root, timeline.id, commit.seq)
-  local ft = vim.filetype.match({ filename = commit.path })
-  open_diff_split(url, content, ft)
+  viewer.open(
+    url,
+    ("#%d  %s  %s"):format(
+      commit.seq,
+      os.date("%Y-%m-%d %H:%M", commit.timestamp),
+      commit.hash:sub(1, 8)
+    )
+  )
 end
 
 --- View a stash entry (1-based index, newest-first as listed by
@@ -487,6 +473,7 @@ end
 --- looking at any other historical version.
 ---@param n integer
 function M.view_stash(n)
+  leave_viewer()
   local timeline = M.current_timeline()
   if not timeline then
     vim.notify("timeline.nvim: no history for this file yet", vim.log.levels.INFO)
@@ -498,8 +485,7 @@ function M.view_stash(n)
     vim.notify(("timeline.nvim: no stash #%d"):format(n), vim.log.levels.WARN)
     return
   end
-  local content = store.get(timeline.root, stash.hash)
-  if not content then
+  if not store.has(timeline.root, stash.hash) then
     vim.notify(
       "timeline.nvim: stash content missing from store (corrupt store?)",
       vim.log.levels.ERROR
@@ -507,14 +493,13 @@ function M.view_stash(n)
     return
   end
   local url = build_stash_url(timeline.root, timeline.id, n)
-  local ft = vim.filetype.match({ filename = stash.path })
-  open_diff_split(url, content, ft)
+  viewer.open(url, ("stash #%d  %s"):format(n, os.date("%Y-%m-%d %H:%M", stash.timestamp)))
 end
 
 --- Create a branch pointing at a specific commit.
 local function do_create_branch(root, file_paths, timelines, entry, name, hash, seq)
   index.create_branch(entry, name, hash, seq)
-  index.save(root, file_paths, timelines)
+  save_index(root, file_paths, timelines)
 end
 
 --- :TimelineBranch {name} -- create a branch at the current tip and
@@ -652,11 +637,17 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd("BufWritePost", {
     group = group,
     callback = function(args)
-      on_write(args.buf)
+      -- `:w otherfile` fires this too, with the current buffer but the
+      -- other file's name. That isn't a save of this file.
+      if args.match == vim.api.nvim_buf_get_name(args.buf) then
+        on_write(args.buf)
+      end
     end,
   })
 
-  vim.api.nvim_create_autocmd("BufDelete", {
+  -- BufReadPost: `:e!` reloads the file from disk, which abandons a
+  -- detached checkout just as surely as closing the buffer does.
+  vim.api.nvim_create_autocmd({ "BufDelete", "BufReadPost" }, {
     group = group,
     callback = function(args)
       detached[args.buf] = nil
@@ -701,6 +692,9 @@ function M.setup(opts)
       end
       vim.bo[args.buf].buftype = "nofile"
       vim.bo[args.buf].swapfile = false
+      -- Wiped, not hidden: stash urls are positional, so a kept buffer
+      -- could show the wrong stash once a newer one is added.
+      vim.bo[args.buf].bufhidden = "wipe"
       vim.bo[args.buf].modifiable = false
       vim.bo[args.buf].readonly = true
       if filetype_hint then

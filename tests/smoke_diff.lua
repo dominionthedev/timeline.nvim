@@ -20,4 +20,10 @@ h.assert_true(
   "a nil old_content (root commit) diffs against empty, showing the whole file as additions"
 )
 
+local added, removed = diff.stat("a\nb\nc", "a\nB\nc\nd")
+h.assert_eq(added, 2, "stat counts added lines")
+h.assert_eq(removed, 1, "stat counts removed lines")
+added, removed = diff.stat(nil, "a\nb")
+h.assert_eq(added .. "/" .. removed, "2/0", "stat counts a root commit as all additions")
+
 h.finish()
