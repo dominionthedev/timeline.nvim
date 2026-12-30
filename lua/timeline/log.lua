@@ -7,6 +7,8 @@
 --
 -- Layout: log/<timeline_id>.jsonl
 
+local fs = require("timeline.fs")
+
 local M = {}
 
 ---@class Commit
@@ -29,17 +31,8 @@ end
 ---@param id string timeline_id
 ---@param commit Commit
 function M.append(root, id, commit)
-  vim.fn.mkdir(root .. "/log", "p")
-  local path = log_path(root, id)
-
-  local line = vim.json.encode(commit) .. "\n"
-
-  local fd = vim.loop.fs_open(path, "a", 420)
-  if not fd then
-    error("timeline.nvim: could not open log for append: " .. path)
-  end
-  vim.loop.fs_write(fd, line, -1)
-  vim.loop.fs_close(fd)
+  fs.mkdir(root .. "/log")
+  fs.append_line(log_path(root, id), vim.json.encode(commit))
 end
 
 --- Read every commit for a timeline, in append order.
@@ -47,15 +40,7 @@ end
 ---@param id string
 ---@return Commit[]
 function M.read(root, id)
-  local path = log_path(root, id)
-  local stat = vim.loop.fs_stat(path)
-  if not stat then
-    return {}
-  end
-
-  local fd = assert(vim.loop.fs_open(path, "r", 438))
-  local raw = vim.loop.fs_read(fd, stat.size, 0)
-  vim.loop.fs_close(fd)
+  local raw = fs.read(log_path(root, id)) or ""
 
   local commits = {}
   for line in raw:gmatch("[^\n]+") do
@@ -65,6 +50,16 @@ function M.read(root, id)
     end
   end
   return commits
+end
+
+--- The highest seq in a timeline's log, or 0. Appends are in seq order,
+--- so it's on the last readable line.
+---@param root string
+---@param id string
+---@return integer
+function M.last_seq(root, id)
+  local commits = M.read(root, id)
+  return #commits > 0 and commits[#commits].seq or 0
 end
 
 --- Find a commit by seq (bare integer, e.g. "7"), full hash, or an

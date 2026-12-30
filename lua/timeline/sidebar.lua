@@ -166,7 +166,11 @@ local function render()
   if not timeline then
     state.timeline_id = nil
     state.tree:set_nodes({
-      NuiTree.Node({ id = "info", kind = "info", text = "(no history for this file yet)" }),
+      NuiTree.Node({
+        id = "info",
+        kind = "info",
+        text = "(" .. tl.no_history_reason(file_path) .. ")",
+      }),
     })
     state.tree:render()
     return

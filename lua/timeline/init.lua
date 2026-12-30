@@ -37,9 +37,23 @@ local log = require("timeline.log")
 local paths = require("timeline.paths")
 local viewer = require("timeline.viewer")
 
+local filter = require("timeline.filter")
+
 local M = {}
 
-M.config = {}
+local DEFAULT_CONFIG = {
+  -- Files to keep out of history, on top of filter.DEFAULTS.
+  ignore = {},
+  -- In bytes; larger files aren't recorded. false for no limit.
+  max_file_size = 1024 * 1024,
+}
+M.config = vim.deepcopy(DEFAULT_CONFIG)
+
+-- path -> the pattern it's ignored by, if any. Set by setup().
+local ignored_by = filter.compile(filter.DEFAULTS)
+
+-- bufnr -> true once told it's too big to record; once is enough.
+local told_too_big = {}
 
 -- Tracks in-flight renames: bufnr -> old absolute path, set on BufFilePre
 -- and consumed on BufFilePost. Renames are resolved directly through this,
@@ -66,9 +80,13 @@ local function announce_change()
   vim.api.nvim_exec_autocmds("User", { pattern = "TimelineChanged", modeline = false })
 end
 
-local function save_index(root, file_paths, timelines)
-  index.save(root, file_paths, timelines)
-  announce_change()
+--- Change a project's index (see index.update), then tell listeners.
+local function update_index(root, fn)
+  local result = index.update(root, fn)
+  if result ~= false then
+    announce_change()
+  end
+  return result
 end
 
 local function resolve_root(file_path)
@@ -148,7 +166,40 @@ function M.current_timeline(file_path)
   }
 end
 
---- The one place a commit actually gets written, regardless of how the
+--- Why there's no history to show for a file.
+---@param file_path string|nil defaults to the current buffer
+---@return string
+function M.no_history_reason(file_path)
+  file_path = file_path or vim.api.nvim_buf_get_name(0)
+  local pattern = file_path ~= "" and ignored_by(file_path)
+  if pattern then
+    return ("not recorded: matches ignore pattern %q"):format(pattern)
+  end
+  return "no history for this file yet"
+end
+
+local function notify_no_history()
+  vim.notify("timeline.nvim: " .. M.no_history_reason(), vim.log.levels.INFO)
+end
+
+--- Write a commit and make it the branch's tip. Only call this from inside
+--- update_index().
+local function append_commit(root, entry, id, branch, parent, file_path, content, hash)
+  local seq = index.next_seq(entry, log.last_seq(root, id))
+  store.put(root, content)
+  log.append(root, id, {
+    seq = seq,
+    hash = hash,
+    path = file_path,
+    branch = branch,
+    parent = parent,
+    timestamp = os.time(),
+  })
+  index.set_branch_head(entry, branch, hash, seq)
+  entry.last_hash = hash
+end
+
+--- Every ordinary save becomes a commit here, regardless of how the
 --- caller arrived at `id` (already-tracked path, exact-hash relink, or a
 --- freshly created timeline).
 ---@param root string
@@ -161,6 +212,7 @@ end
 ---   (exact-hash-match or a chosen "Link"): the tip hash is unchanged by
 ---   definition (that's why it matched), but the path is not, so this
 ---   must still be recorded even though content didn't move.
+---@return boolean committed
 local function commit_to_timeline(root, timelines, id, file_path, content, hash, is_relink)
   local entry = timelines[id]
   local branch = index.current_branch(entry)
@@ -168,21 +220,11 @@ local function commit_to_timeline(root, timelines, id, file_path, content, hash,
 
   if not is_relink and tip and tip.hash == hash then
     -- True no-op save: same path, same content as the current tip.
-    return
+    return false
   end
 
-  local seq = index.next_seq(entry)
-  store.put(root, content)
-  log.append(root, id, {
-    seq = seq,
-    hash = hash,
-    path = file_path,
-    branch = branch,
-    parent = tip and tip.seq or nil,
-    timestamp = os.time(),
-  })
-  index.set_branch_head(entry, branch, hash, seq)
-  entry.last_hash = hash
+  append_commit(root, entry, id, branch, tip and tip.seq, file_path, content, hash)
+  return true
 end
 
 --- Resolve a detached checkout into real history: prompt for a branch
@@ -200,26 +242,24 @@ local function commit_detached(bufnr, file_path, content, hash)
       return
     end
 
-    local file_paths, timelines = index.load(d.root)
-    local entry = timelines[d.timeline_id]
-    index.create_branch(entry, name, d.hash, d.seq)
-
-    if hash == d.hash then
-      save_index(d.root, file_paths, timelines)
-    else
-      local seq = index.next_seq(entry)
-      store.put(d.root, content)
-      log.append(d.root, d.timeline_id, {
-        seq = seq,
-        hash = hash,
-        path = file_path,
-        branch = name,
-        parent = d.seq,
-        timestamp = os.time(),
-      })
-      index.set_branch_head(entry, name, hash, seq)
-      entry.last_hash = hash
-      save_index(d.root, file_paths, timelines)
+    local created = update_index(d.root, function(_, timelines)
+      local entry = timelines[d.timeline_id]
+      if not index.create_branch(entry, name, d.hash, d.seq) then
+        return false
+      end
+      if hash ~= d.hash then
+        append_commit(d.root, entry, d.timeline_id, name, d.seq, file_path, content, hash)
+      end
+      return true
+    end)
+    if not created then
+      vim.notify(
+        ("timeline.nvim: not recorded -- branch %q already exists. Save again to pick another name"):format(
+          name
+        ),
+        vim.log.levels.WARN
+      )
+      return
     end
 
     detached[bufnr] = nil
@@ -234,6 +274,25 @@ local function on_write(bufnr)
     return
   end
 
+  if ignored_by(file_path) then
+    return
+  end
+  local limit = M.config.max_file_size
+  local size = vim.api.nvim_buf_get_offset(bufnr, vim.api.nvim_buf_line_count(bufnr))
+  if limit and size > limit then
+    if not told_too_big[bufnr] then
+      told_too_big[bufnr] = true
+      vim.notify(
+        ("timeline.nvim: not recording %s: larger than max_file_size (%d bytes)"):format(
+          vim.fn.fnamemodify(file_path, ":t"),
+          limit
+        ),
+        vim.log.levels.WARN
+      )
+    end
+    return
+  end
+
   local content = read_buffer_content(bufnr)
   local root = resolve_root(file_path)
   local hash = store.hash(content)
@@ -243,48 +302,54 @@ local function on_write(bufnr)
     return
   end
 
-  local file_paths, timelines = index.load(root)
-  local id = index.lookup(file_paths, file_path)
+  local candidate
+  update_index(root, function(file_paths, timelines)
+    local id = index.lookup(file_paths, file_path)
+    if id then
+      return commit_to_timeline(root, timelines, id, file_path, content, hash)
+    end
 
-  if id then
-    commit_to_timeline(root, timelines, id, file_path, content, hash)
-    save_index(root, file_paths, timelines)
+    local decision = correlate.decide(timelines, file_path, hash)
+    if decision.kind == "candidate" then
+      candidate = {
+        id = decision.timeline_id,
+        old_path = timelines[decision.timeline_id].last_known_path,
+      }
+      return false
+    end
+
+    local relinked = decision.kind == "exact_match"
+    if relinked then
+      id = decision.timeline_id
+      index.relink(file_paths, timelines, id, file_path, hash)
+    else
+      id = index.create(file_paths, timelines, file_path, hash)
+    end
+    return commit_to_timeline(root, timelines, id, file_path, content, hash, relinked)
+  end)
+
+  if not candidate then
     return
   end
-
-  local decision = correlate.decide(timelines, file_path, hash)
-
-  if decision.kind == "exact_match" then
-    index.relink(file_paths, timelines, decision.timeline_id, file_path, hash)
-    commit_to_timeline(root, timelines, decision.timeline_id, file_path, content, hash, true)
-    save_index(root, file_paths, timelines)
-    return
-  end
-
-  if decision.kind == "candidate" then
-    local old_path = timelines[decision.timeline_id].last_known_path
-    vim.ui.select({ "Link", "Start new" }, {
-      prompt = ("timeline.nvim: %s looks like it might continue %s (deleted earlier). Link them?"):format(
-        vim.fn.fnamemodify(file_path, ":t"),
-        old_path
-      ),
-    }, function(choice)
-      local p, t = index.load(root)
-      if choice == "Link" then
-        index.relink(p, t, decision.timeline_id, file_path, hash)
-        commit_to_timeline(root, t, decision.timeline_id, file_path, content, hash, true)
-      else
-        local new_id = index.create(p, t, file_path, hash)
-        commit_to_timeline(root, t, new_id, file_path, content, hash)
+  vim.ui.select({ "Link", "Start new" }, {
+    prompt = ("timeline.nvim: %s looks like it might continue %s (deleted earlier). Link them?"):format(
+      vim.fn.fnamemodify(file_path, ":t"),
+      candidate.old_path
+    ),
+  }, function(choice)
+    update_index(root, function(file_paths, timelines)
+      -- Another Neovim may have saved this file while the prompt was open.
+      local id = index.lookup(file_paths, file_path)
+      local link = not id and choice == "Link"
+      if link then
+        id = candidate.id
+        index.relink(file_paths, timelines, id, file_path, hash)
+      elseif not id then
+        id = index.create(file_paths, timelines, file_path, hash)
       end
-      save_index(root, p, t)
+      return commit_to_timeline(root, timelines, id, file_path, content, hash, link)
     end)
-    return
-  end
-
-  local new_id = index.create(file_paths, timelines, file_path, hash)
-  commit_to_timeline(root, timelines, new_id, file_path, content, hash)
-  save_index(root, file_paths, timelines)
+  end)
 end
 
 --- Handle an unambiguous rename: Neovim tells us the old and new name
@@ -295,15 +360,14 @@ local function on_rename(bufnr, old_path)
     return
   end
 
-  local root = resolve_root(old_path)
-  local file_paths, timelines = index.load(root)
-  local id = index.lookup(file_paths, old_path)
-  if not id then
-    return
-  end
-
-  index.relink(file_paths, timelines, id, new_path, timelines[id].last_hash)
-  save_index(root, file_paths, timelines)
+  update_index(resolve_root(old_path), function(file_paths, timelines)
+    local id = index.lookup(file_paths, old_path)
+    if not id then
+      return false
+    end
+    index.relink(file_paths, timelines, id, new_path, timelines[id].last_hash)
+    return true
+  end)
 end
 
 --- Resolve a ref (branch name, seq, or hash prefix) against a timeline.
@@ -340,9 +404,9 @@ function M.checkout(ref, force)
   end
 
   local root = resolve_root(file_path)
-  local id, file_paths, timelines = lookup_current(root, file_path)
+  local id, _, timelines = lookup_current(root, file_path)
   if not id then
-    vim.notify("timeline.nvim: no history for this file yet", vim.log.levels.INFO)
+    notify_no_history()
     return false
   end
   local entry = timelines[id]
@@ -369,43 +433,13 @@ function M.checkout(ref, force)
   -- here, after resolving the ref (so a bad ref fails before we even ask
   -- about unsaved changes) but before anything about the buffer changes.
   local bufnr = vim.api.nvim_get_current_buf()
-  if M.has_unsaved_work(bufnr) then
-    if not force then
-      vim.notify(
-        "timeline.nvim: buffer has unsaved changes -- save first, or force checkout (stashes your changes instead of losing them)",
-        vim.log.levels.WARN
-      )
-      return false
-    end
-
-    local dirty_content = read_buffer_content(bufnr)
-    local dirty_hash = store.hash(dirty_content)
-    store.put(root, dirty_content)
-    local based_on = detached[bufnr] and detached[bufnr].seq
-      or (index.branch_head(entry, index.current_branch(entry)) or {}).seq
-    index.add_stash(entry, dirty_hash, based_on, file_path)
-    save_index(root, file_paths, timelines)
+  local dirty_content = M.has_unsaved_work(bufnr) and read_buffer_content(bufnr)
+  if dirty_content and not force then
     vim.notify(
-      "timeline.nvim: stashed unsaved changes (see :TimelineStashes) before checkout",
+      "timeline.nvim: buffer has unsaved changes -- save first, or force checkout (stashes your changes instead of losing them)",
       vim.log.levels.WARN
     )
-  end
-
-  if branch_name then
-    local content = store.get(root, commit.hash)
-    if not content then
-      vim.notify(
-        "timeline.nvim: branch tip content missing from store (corrupt store?)",
-        vim.log.levels.ERROR
-      )
-      return false
-    end
-    index.switch_branch(entry, branch_name)
-    save_index(root, file_paths, timelines)
-    detached[bufnr] = nil
-    load_into_buffer(bufnr, content, commit.hash)
-    vim.notify(("timeline.nvim: switched to branch %q"):format(branch_name))
-    return true
+    return false
   end
 
   local content = store.get(root, commit.hash)
@@ -417,8 +451,34 @@ function M.checkout(ref, force)
     return false
   end
 
-  detached[bufnr] = { timeline_id = id, root = root, hash = commit.hash, seq = commit.seq }
+  if dirty_content or branch_name then
+    update_index(root, function(_, timelines)
+      local fresh = timelines[id]
+      if dirty_content then
+        local based_on = detached[bufnr] and detached[bufnr].seq
+          or (index.branch_head(fresh, index.current_branch(fresh)) or {}).seq
+        index.add_stash(fresh, store.put(root, dirty_content), based_on, file_path)
+      end
+      if branch_name then
+        index.switch_branch(fresh, branch_name)
+      end
+    end)
+  end
+  if dirty_content then
+    vim.notify(
+      "timeline.nvim: stashed unsaved changes (see :TimelineStashes) before checkout",
+      vim.log.levels.WARN
+    )
+  end
+
   load_into_buffer(bufnr, content, commit.hash)
+  if branch_name then
+    detached[bufnr] = nil
+    vim.notify(("timeline.nvim: switched to branch %q"):format(branch_name))
+    return true
+  end
+
+  detached[bufnr] = { timeline_id = id, root = root, hash = commit.hash, seq = commit.seq }
   vim.notify(
     ("timeline.nvim: viewing commit #%d %s (not a branch tip) -- saving will prompt for a new branch name"):format(
       commit.seq,
@@ -466,7 +526,7 @@ function M.view(ref)
   leave_viewer()
   local timeline = M.current_timeline()
   if not timeline then
-    vim.notify("timeline.nvim: no history for this file yet", vim.log.levels.INFO)
+    notify_no_history()
     return
   end
 
@@ -504,7 +564,7 @@ function M.view_stash(n)
   leave_viewer()
   local timeline = M.current_timeline()
   if not timeline then
-    vim.notify("timeline.nvim: no history for this file yet", vim.log.levels.INFO)
+    notify_no_history()
     return
   end
   local stashes = index.list_stashes(timeline.entry)
@@ -524,40 +584,39 @@ function M.view_stash(n)
   viewer.open(url, ("stash #%d  %s"):format(n, os.date("%Y-%m-%d %H:%M", stash.timestamp)))
 end
 
---- Create a branch pointing at a specific commit.
-local function do_create_branch(root, file_paths, timelines, entry, name, hash, seq)
-  index.create_branch(entry, name, hash, seq)
-  save_index(root, file_paths, timelines)
+--- Create a branch and switch to it.
+---@param name string
+---@param commit Commit|nil where it starts; defaults to the current tip
+---@return boolean ok
+---@return string|nil err
+local function branch_at(name, commit)
+  local timeline = M.current_timeline()
+  if not timeline then
+    return false, M.no_history_reason()
+  end
+  local err
+  update_index(timeline.root, function(_, timelines)
+    local entry = timelines[timeline.id]
+    local from = commit or index.branch_head(entry, index.current_branch(entry))
+    if not from then
+      err = "current branch has no commits yet -- save first"
+    elseif not index.create_branch(entry, name, from.hash, from.seq) then
+      err = ("branch %q already exists"):format(name)
+    end
+    return err == nil
+  end)
+  return err == nil, err
 end
 
 --- :TimelineBranch {name} -- create a branch at the current tip and
 --- switch to it.
 ---@param name string
 function M.create_branch(name)
-  local timeline = M.current_timeline()
-  if not timeline then
-    vim.notify("timeline.nvim: no history for this file yet -- save it first", vim.log.levels.INFO)
+  local ok, err = branch_at(name)
+  if not ok then
+    vim.notify("timeline.nvim: " .. err, vim.log.levels.WARN)
     return
   end
-
-  local tip = index.branch_head(timeline.entry, index.current_branch(timeline.entry))
-  if not tip then
-    vim.notify(
-      "timeline.nvim: current branch has no commits yet -- save first",
-      vim.log.levels.WARN
-    )
-    return
-  end
-
-  do_create_branch(
-    timeline.root,
-    timeline.paths,
-    timeline.timelines,
-    timeline.entry,
-    name,
-    tip.hash,
-    tip.seq
-  )
   vim.notify(("timeline.nvim: created and switched to branch %q"):format(name))
 end
 
@@ -568,27 +627,14 @@ end
 ---@return boolean ok
 ---@return string|nil err
 function M.branch_from_commit(commit, name)
-  local timeline = M.current_timeline()
-  if not timeline then
-    return false, "no history for this file yet"
-  end
-  do_create_branch(
-    timeline.root,
-    timeline.paths,
-    timeline.timelines,
-    timeline.entry,
-    name,
-    commit.hash,
-    commit.seq
-  )
-  return true
+  return branch_at(name, commit)
 end
 
 --- :TimelineBranches -- list branches for the current file's timeline.
 function M.list_branches()
   local timeline = M.current_timeline()
   if not timeline then
-    vim.notify("timeline.nvim: no history for this file yet", vim.log.levels.INFO)
+    notify_no_history()
     return
   end
 
@@ -609,7 +655,7 @@ end
 function M.list_stashes()
   local timeline = M.current_timeline()
   if not timeline then
-    vim.notify("timeline.nvim: no history for this file yet", vim.log.levels.INFO)
+    notify_no_history()
     return
   end
   local stashes = index.list_stashes(timeline.entry)
@@ -633,7 +679,18 @@ function M.list_stashes()
 end
 
 function M.setup(opts)
-  M.config = vim.tbl_deep_extend("force", M.config, opts or {})
+  M.config = vim.tbl_deep_extend("force", DEFAULT_CONFIG, opts or {})
+  if type(M.config.ignore) ~= "table" then
+    error("timeline.nvim: `ignore` must be a list of patterns")
+  end
+  if M.config.max_file_size and type(M.config.max_file_size) ~= "number" then
+    error("timeline.nvim: `max_file_size` must be a number of bytes, or false")
+  end
+  ignored_by = filter.compile(vim.list_extend(vim.deepcopy(filter.DEFAULTS), M.config.ignore))
+  told_too_big = {}
+
+  -- Stores made by older versions were readable by other users.
+  vim.loop.fs_chmod(paths.base_dir(), 448) -- 0700
 
   local group = vim.api.nvim_create_augroup("Timeline", { clear = true })
 
@@ -668,7 +725,17 @@ function M.setup(opts)
       -- `:w otherfile` fires this too, with the current buffer but the
       -- other file's name. That isn't a save of this file.
       if args.match == vim.api.nvim_buf_get_name(args.buf) then
-        on_write(args.buf)
+        -- The file is on disk by now. Trouble with its history shouldn't
+        -- look like the save failed.
+        local ok, err = pcall(on_write, args.buf)
+        if not ok then
+          vim.notify(
+            ("timeline.nvim: this save wasn't added to history (the file itself is saved): %s"):format(
+              err
+            ),
+            vim.log.levels.ERROR
+          )
+        end
       end
     end,
   })
@@ -680,6 +747,7 @@ function M.setup(opts)
     callback = function(args)
       detached[args.buf] = nil
       checked_out[args.buf] = nil
+      told_too_big[args.buf] = nil
     end,
   })
 
@@ -735,7 +803,7 @@ function M.setup(opts)
   vim.api.nvim_create_user_command("TimelineLog", function()
     local timeline = M.current_timeline()
     if not timeline then
-      vim.notify("timeline.nvim: no history for this file yet", vim.log.levels.INFO)
+      notify_no_history()
       return
     end
 

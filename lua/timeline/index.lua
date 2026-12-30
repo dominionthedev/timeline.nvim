@@ -11,6 +11,8 @@
 -- with actual judgment calls. Keeping this file pure state I/O makes it
 -- trivial to unit test without touching vim.ui or autocmds at all.
 
+local fs = require("timeline.fs")
+
 local M = {}
 
 local INDEX_FILE = "index.json"
@@ -35,6 +37,27 @@ M.DEFAULT_BRANCH = "main"
 ---@field path string      path at the time of stashing
 ---@field timestamp integer
 
+--- Change the index: load it, let fn modify it, save it. All of that
+--- happens under a lock, because another Neovim saving in between would
+--- have its changes overwritten. For the same reason, don't carry entries
+--- from an earlier load() into fn; look them up again in what it's given.
+---@generic T
+---@param root string
+---@param fn fun(paths: table<string, string>, timelines: table<string, TimelineEntry>): T
+---   return false to leave the index as it was
+---@return T
+function M.update(root, fn)
+  fs.mkdir(root)
+  return fs.with_lock(root .. "/index.lock", function()
+    local paths, timelines = M.load(root)
+    local result = fn(paths, timelines)
+    if result ~= false then
+      M.save(root, paths, timelines)
+    end
+    return result
+  end)
+end
+
 --- Load the index from disk. Returns an empty index if none exists yet —
 --- this is the expected state for a freshly-initialized store, not an
 --- error.
@@ -43,14 +66,10 @@ M.DEFAULT_BRANCH = "main"
 ---@return table<string, TimelineEntry> timelines  timeline_id -> entry
 function M.load(root)
   local path = root .. "/" .. INDEX_FILE
-  local stat = vim.loop.fs_stat(path)
-  if not stat then
+  local raw = fs.read(path)
+  if not raw then
     return {}, {}
   end
-
-  local fd = assert(vim.loop.fs_open(path, "r", 438))
-  local raw = vim.loop.fs_read(fd, stat.size, 0)
-  vim.loop.fs_close(fd)
 
   local ok, decoded = pcall(vim.json.decode, raw)
   if not ok or type(decoded) ~= "table" then
@@ -62,20 +81,14 @@ function M.load(root)
   return decoded.paths or {}, decoded.timelines or {}
 end
 
---- Persist the index to disk. Whole-file rewrite — the index is small
+--- Persist the index to disk. Only update() should need this. Whole-file rewrite — the index is small
 --- (one entry per tracked file, not per commit), so this is cheap enough
 --- to do on every write without a diffing/patching layer.
 ---@param root string
 ---@param paths table<string, string>
 ---@param timelines table<string, TimelineEntry>
 function M.save(root, paths, timelines)
-  vim.fn.mkdir(root, "p")
-  local path = root .. "/" .. INDEX_FILE
-  local encoded = vim.json.encode({ paths = paths, timelines = timelines })
-
-  local fd = assert(vim.loop.fs_open(path, "w", 420))
-  vim.loop.fs_write(fd, encoded, 0)
-  vim.loop.fs_close(fd)
+  fs.write(root .. "/" .. INDEX_FILE, vim.json.encode({ paths = paths, timelines = timelines }))
 end
 
 --- Look up the timeline_id currently mapped to a path, if any.
@@ -156,9 +169,15 @@ end
 ---@param name string
 ---@param from_hash string
 ---@param from_seq integer
+---@return boolean ok false if the name is taken: pointing an existing
+---   branch somewhere else would lose the commits only it leads to
 function M.create_branch(entry, name, from_hash, from_seq)
+  if entry.branches[name] then
+    return false
+  end
   entry.branches[name] = { hash = from_hash, seq = from_seq }
   entry.head_branch = name
+  return true
 end
 
 --- Switch which branch new writes append to, without creating a commit.
@@ -177,9 +196,11 @@ end
 --- case can't distinguish "found the parent" from "found myself"; walking
 --- by a strictly-decreasing seq always can.
 ---@param entry TimelineEntry
+---@param last_logged integer highest seq in the log. Ahead of commit_count
+---   if Neovim was killed between writing the log and the index.
 ---@return integer seq
-function M.next_seq(entry)
-  entry.commit_count = (entry.commit_count or 0) + 1
+function M.next_seq(entry, last_logged)
+  entry.commit_count = math.max(entry.commit_count or 0, last_logged) + 1
   return entry.commit_count
 end
 

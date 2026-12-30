@@ -18,6 +18,8 @@
 -- resolution is stable across sessions without ever renaming a dirname
 -- once it's chosen.
 
+local fs = require("timeline.fs")
+
 local M = {}
 
 --- The one place every store lives, regardless of project.
@@ -32,25 +34,15 @@ end
 
 local function load_meta()
   local path = meta_path()
-  local stat = vim.loop.fs_stat(path)
-  if not stat then
+  local raw = fs.read(path)
+  if not raw then
     return {}
   end
-  local fd = assert(vim.loop.fs_open(path, "r", 438))
-  local raw = vim.loop.fs_read(fd, stat.size, 0)
-  vim.loop.fs_close(fd)
   local ok, decoded = pcall(vim.json.decode, raw)
   if not ok or type(decoded) ~= "table" then
     error("timeline.nvim: meta.json is corrupt at " .. path)
   end
   return decoded
-end
-
-local function save_meta(meta)
-  vim.fn.mkdir(M.base_dir(), "p")
-  local fd = assert(vim.loop.fs_open(meta_path(), "w", 420))
-  vim.loop.fs_write(fd, vim.json.encode(meta), 0)
-  vim.loop.fs_close(fd)
 end
 
 --- Find the project root for a file: walk up looking for `.git`, falling
@@ -67,41 +59,43 @@ function M.project_root(file_path)
   return vim.loop.fs_realpath(root) or root
 end
 
+--- Choose a directory name for a project that has none yet.
+local function choose_dirname(meta, real_project_root)
+  local basename = vim.fn.fnamemodify(real_project_root, ":t")
+  for _, taken in pairs(meta) do
+    if taken == basename then
+      -- Short hash of the real path keeps the disambiguated name stable
+      -- and deterministic across sessions, without needing meta.json to
+      -- already have this project in it.
+      return basename .. "-" .. vim.fn.sha256(real_project_root):sub(1, 8)
+    end
+  end
+  return basename
+end
+
 --- Resolve (creating if needed) the store directory for a project root,
 --- disambiguating against meta.json if another, different project
 --- already claimed the same basename.
 ---@param real_project_root string  must already be resolved via project_root()
 ---@return string store_dir  absolute path, e.g. ".../timeline/myproject"
 function M.store_dir(real_project_root)
-  local meta = load_meta()
-
   -- Already registered -- use its existing dirname even if a same-named
   -- newcomer shows up later; the first claimant keeps the plain name.
-  if meta[real_project_root] then
-    return M.base_dir() .. "/" .. meta[real_project_root]
+  -- Entries never change, so this needs no lock.
+  local dirname = load_meta()[real_project_root]
+
+  if not dirname then
+    fs.mkdir(M.base_dir())
+    dirname = fs.with_lock(M.base_dir() .. "/meta.lock", function()
+      -- Again: another Neovim may have registered something meanwhile.
+      local meta = load_meta()
+      if not meta[real_project_root] then
+        meta[real_project_root] = choose_dirname(meta, real_project_root)
+        fs.write(meta_path(), vim.json.encode(meta))
+      end
+      return meta[real_project_root]
+    end)
   end
-
-  local basename = vim.fn.fnamemodify(real_project_root, ":t")
-  local dirname = basename
-
-  -- Does that plain basename already belong to a *different* real path?
-  local taken = false
-  for registered_root, registered_dirname in pairs(meta) do
-    if registered_dirname == basename and registered_root ~= real_project_root then
-      taken = true
-      break
-    end
-  end
-
-  if taken then
-    -- Short hash of the real path keeps the disambiguated name stable
-    -- and deterministic across sessions, without needing meta.json to
-    -- already have this project in it.
-    dirname = basename .. "-" .. vim.fn.sha256(real_project_root):sub(1, 8)
-  end
-
-  meta[real_project_root] = dirname
-  save_meta(meta)
 
   return M.base_dir() .. "/" .. dirname
 end

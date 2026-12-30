@@ -96,4 +96,29 @@ h.assert_eq(
   "explicit branch creation switches to the new branch"
 )
 
+-- A name that's taken must never replace the branch that has it.
+local taken_dir = "/tmp/timeline-test-branch-taken"
+h.fresh_project(taken_dir)
+for i = 1, 3 do
+  h.write_file(taken_dir .. "/f.txt", "v" .. i)
+end
+local function main_tip()
+  return tl.current_timeline(taken_dir .. "/f.txt").entry.branches.main.seq
+end
+
+tl.checkout("1")
+input_answer = "main"
+vim.cmd("write")
+h.assert_eq(main_tip(), 3, "saving an old commit as an existing branch leaves that branch alone")
+input_answer = "rescued"
+vim.cmd("write")
+local taken = tl.current_timeline(taken_dir .. "/f.txt")
+h.assert_true(taken.entry.branches.rescued ~= nil, "...and saving again asks for another name")
+
+tl.create_branch("main")
+h.assert_eq(main_tip(), 3, ":TimelineBranch refuses an existing name")
+local branched, why = tl.branch_from_commit(taken.commits[1], "main")
+h.assert_true(not branched and why:find("already exists", 1, true), "so does the sidebar's b")
+h.assert_eq(main_tip(), 3, "...leaving it alone")
+
 h.finish()

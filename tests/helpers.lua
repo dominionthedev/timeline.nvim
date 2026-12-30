@@ -13,7 +13,9 @@ end
 
 -- Isolate stdpath("state") for every test run so timeline.paths never
 -- touches (or gets confused by) a real Neovim state directory.
-local FAKE_STATE = "/tmp/timeline-tests-state"
+-- Set TIMELINE_TEST_STATE to run several test files at once: some of them
+-- start by wiping this directory.
+local FAKE_STATE = os.getenv("TIMELINE_TEST_STATE") or "/tmp/timeline-tests-state"
 vim.fn.stdpath = (function(original)
   return function(kind)
     if kind == "state" then
