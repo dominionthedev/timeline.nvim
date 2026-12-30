@@ -42,15 +42,14 @@ project-wide VCS, or a filesystem watcher. See |timeline-scope|.
 ==============================================================================
 2. Requirements                                     *timeline-requirements*
 
-- Neovim, with |vim.diff()| and |vim.json| available (both ship with
-  Neovim; no specific version is currently pinned, but anything
-  reasonably recent works).
+- Neovim 0.10 or newer (what CI tests).
 - nui.nvim (https://github.com/MunifTanjim/nui.nvim) -- a real
   dependency. The sidebar is built directly on nui.nvim's `Split` and
   `Tree`, not wrapped around another picker or sidebar plugin.
 
 No native/compiled dependency: hashing uses Neovim's built-in
-|sha256()|, and diffing uses the built-in |vim.diff()|.
+|sha256()|, and diffing uses the built-in `vim.text.diff()`
+(`vim.diff()` before Neovim 0.12).
 
 ==============================================================================
 3. Installation                                     *timeline-installation*
@@ -97,7 +96,9 @@ track.
 
 Branches are the top-level tree nodes, sorted alphabetically; the
 current branch is marked and expanded by default, others start
-collapsed. Commits nest underneath their branch, newest first. A commit
+collapsed. Commits nest underneath their branch, newest first, with the
+number of lines each added and removed. The sidebar updates as you save.
+A commit
 that multiple branches share as an ancestor legitimately appears once
 under EACH such branch -- exactly what `git log <branch>` shows you per
 branch, not a duplicate-looking bug.
@@ -106,6 +107,8 @@ Mappings (cursor in the sidebar): >
     <CR>   on a commit: open a read-only diff view of it (see
            |timeline-view-vs-checkout|) -- never touches your buffer
            on a branch: expand/collapse it
+    p      preview: same as <CR>, but focus stays in the sidebar, for
+           stepping through versions
     c      check out the highlighted commit into the file you're
            tracking (destructive into that buffer -- see
            |timeline-safety|)
@@ -129,12 +132,14 @@ VIEW (safe, non-destructive)                            *:TimelineShow*
     Also: `<CR>` on a commit in the sidebar.
 
     Opens the historical content of {ref} (a branch name, a bare seq
-    number, or a hash prefix) read-only in a new split, named
-    `timeline://...`, diffed against your current buffer with real
-    Neovim diff mode (`]c`/`[c` hunk navigation, syntax highlighting
-    intact). Your working buffer is never modified by this. Closing the
-    viewer split turns diff mode back off on the original window
-    automatically.
+    number, or a hash prefix) read-only in a split to the left, named
+    `timeline://...`, diffed against your file on the right with real
+    Neovim |diff-mode|: linked scrolling, folded unchanged text,
+    `]c`/`[c` hunk navigation. Your working buffer is never modified by
+    this. There is only ever one viewer: showing another version reuses
+    its split. `q` in the viewer closes it, as does closing your file's
+    window or editing a different file there; your window's own folding,
+    scrolling and winbar settings are restored.
 
 CHECKOUT (can affect your buffer)                   *:TimelineCheckout*
 :TimelineCheckout[!] {ref}
@@ -166,6 +171,11 @@ force it:
   - `:TimelineCheckout!` (the `!` forces it), or
   - confirming the "stash and check out" prompt the sidebar's `c`
     mapping shows you when it hits the same guard.
+
+Checkout never writes to disk, so the buffer is left 'modified' whenever
+it differs from the file: `:q` warns you, and `:w` keeps the version. That
+alone doesn't count as unsaved changes here -- you can move from one
+checked-out version to another freely until you edit one.
 
 Forcing never silently discards your edit. The dirty content is
 snapshotted into the store as a STASH first -- store.put() writes the

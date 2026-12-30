@@ -128,10 +128,7 @@ do
     "v1",
     "'c' checks out into the working buffer after confirming the stash-and-proceed prompt"
   )
-  h.assert_true(
-    not vim.bo[file_bufnr].modified,
-    "the working buffer is clean after the confirmed checkout"
-  )
+  h.assert_true(vim.bo[file_bufnr].modified, "...and marks it as differing from the file on disk")
 
   sidebar.close()
 end
@@ -147,6 +144,39 @@ do
   h.assert_true(sidebar._state() ~= nil, "toggle opens it when closed")
   sidebar.toggle()
   h.assert_true(sidebar._state() == nil, "toggle closes it when open")
+end
+
+-- ===== Phase 5: stays live, survives :q, previews without stealing focus =====
+do
+  local dir = "/tmp/timeline-test-sidebar-live"
+  h.fresh_project(dir)
+  h.write_file(dir .. "/f.txt", "v1")
+  local file_win = vim.api.nvim_get_current_win()
+
+  sidebar.open()
+  local winid = sidebar._state().split.winid
+  vim.api.nvim_set_current_win(file_win)
+  h.write_file(dir .. "/f.txt", "v2\nand more")
+  vim.wait(30)
+  h.assert_true(goto_line_containing(winid, "#2"), "saving updates the open sidebar")
+  h.assert_true(
+    goto_line_containing(winid, "%+2 %-1"),
+    "a commit shows how many lines it added and removed"
+  )
+
+  goto_line_containing(winid, "#1")
+  vim.api.nvim_set_current_win(winid)
+  feed("p")
+  h.assert_eq(vim.api.nvim_get_current_win(), winid, "p previews and keeps focus in the sidebar")
+  h.assert_true(vim.wo[file_win].diff, "...with the diff open")
+  require("timeline.viewer").close()
+
+  vim.api.nvim_win_close(winid, true)
+  vim.wait(30)
+  h.assert_true(sidebar._state() == nil, "closing the window with :q clears the sidebar state")
+  sidebar.toggle()
+  h.assert_true(sidebar._state() ~= nil, "...so the next toggle opens it again")
+  sidebar.close()
 end
 
 h.finish()

@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- **Fixed other windows being pulled into the diff.** With a diff open,
+  which-key, file explorers and anything else that opened a window were
+  diffed along with your file, painting everything as changed. Setting
+  `vim.wo[win].diff` also set the global default that new windows inherit.
+- **Fixed the diff view.** It set the `diff` option directly instead of
+  using `:diffthis`, so it coloured lines but never linked scrolling or
+  folded unchanged text. Each viewed commit also stacked another split,
+  and closing one broke the rest. There is now a single viewer (new
+  module `viewer.lua`): old version left, your file right, both labelled,
+  `q` to close, window options restored afterwards. The panes stay even
+  when a sidebar opens or closes next to them. Viewer buffers no
+  longer show up in the buffer list.
+- Fixed `vim.text.diff` erroring on Neovim older than 0.12, which is what
+  broke CI. CI now tests 0.10, 0.11 and stable, and a test that errors
+  fails at once with its message instead of hanging until the timeout.
+- Fixed `:w otherfile` recording a commit on the *current* file.
+- Fixed `:e!` after checking out an old commit still prompting for a
+  branch name on the next save.
+- Checking out a version marks the buffer modified when it differs from the
+  file on disk, so `:q` no longer drops it without warning. Moving between
+  checked-out versions still isn't blocked: only your own edits are.
+- Fixed `:TimelineCheckout! {seq}` stashing unsaved work twice when the
+  commit was a branch's tip.
+- Sidebar: updates when you save (it only did on switching buffers), keeps
+  branches you expanded, reopens properly after being closed with `:q`,
+  shows an arrow on branches and `+added -removed` on commits, and has a
+  `p` key to preview without leaving it.
 - **Renamed nvim-timeline -> timeline.nvim** (module `require("timeline")`,
   help tag `timeline.nvim`). Commands are unaffected (they were always
   bare `:Timeline*`, no `Nvim` prefix).

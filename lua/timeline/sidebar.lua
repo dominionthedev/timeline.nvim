@@ -13,8 +13,10 @@ local Split = require("nui.split")
 local NuiTree = require("nui.tree")
 local NuiLine = require("nui.line")
 
+local diff = require("timeline.diff")
 local history = require("timeline.history")
 local index = require("timeline.index")
+local store = require("timeline.store")
 local tl = require("timeline")
 
 local M = {}
@@ -82,6 +84,23 @@ local function to_nui_nodes(data_nodes)
   return out
 end
 
+-- Line counts by "<parent hash>:<hash>". Both ends are content hashes, so
+-- an entry can never go stale and each pair is only ever diffed once.
+local stat_cache = {}
+
+local function commit_stat(root, commit, parent_hash)
+  local key = (parent_hash or "") .. ":" .. commit.hash
+  if not stat_cache[key] then
+    local new = store.get(root, commit.hash)
+    local old = parent_hash and store.get(root, parent_hash)
+    if not new or (parent_hash and not old) then
+      return nil
+    end
+    stat_cache[key] = { diff.stat(old, new) }
+  end
+  return stat_cache[key][1], stat_cache[key][2]
+end
+
 local function get_node_id(node)
   return node.id
 end
@@ -96,7 +115,7 @@ local function prepare_node(node)
   end
 
   if node.kind == "branch" then
-    local marker = not node:has_children() and "  " or (node:is_expanded() and " " or " ")
+    local marker = not node:has_children() and "  " or (node:is_expanded() and "▾ " or "▸ ")
     line:append(marker, "Special")
     line:append(node.name, node.is_current and "Title" or "Directory")
     if node.is_current then
@@ -109,6 +128,11 @@ local function prepare_node(node)
   line:append(("#%-4d "):format(c.seq), "Number")
   line:append(os.date("%Y-%m-%d %H:%M  ", c.timestamp), "Comment")
   line:append(c.hash:sub(1, 8), "Identifier")
+  local added, removed = commit_stat(state.root, c, node.parent_hash)
+  if added and added + removed > 0 then
+    line:append(("  +%d"):format(added), "Added")
+    line:append((" -%d"):format(removed), "Removed")
+  end
   return line
 end
 
@@ -140,6 +164,7 @@ local function render()
   local timeline = file_path and file_path ~= "" and tl.current_timeline(file_path) or nil
 
   if not timeline then
+    state.timeline_id = nil
     state.tree:set_nodes({
       NuiTree.Node({ id = "info", kind = "info", text = "(no history for this file yet)" }),
     })
@@ -147,12 +172,28 @@ local function render()
     return
   end
 
+  -- Refreshing the same file must not undo what was expanded by hand.
+  local was_expanded = {}
+  if state.timeline_id == timeline.id then
+    for id, node in pairs(state.tree.nodes.by_id) do
+      if node.kind == "branch" then
+        was_expanded[id] = node:is_expanded()
+      end
+    end
+  end
+  state.timeline_id = timeline.id
+  state.root = timeline.root
+
   local data = M._build_tree_data(timeline.entry, timeline.commits)
   state.tree:set_nodes(to_nui_nodes(data))
 
-  for _, node in pairs(state.tree.nodes.by_id) do
+  for id, node in pairs(state.tree.nodes.by_id) do
     if node.kind == "branch" then
-      if node.is_current then
+      local expand = was_expanded[id]
+      if expand == nil then
+        expand = node.is_current
+      end
+      if expand then
         node:expand()
       else
         node:collapse()
@@ -219,13 +260,21 @@ local function on_confirm()
     return
   end
 
-  if node.kind ~= "commit" then
-    return
+  if node.kind == "commit" then
+    with_tracked_focus(function()
+      tl.view(tostring(node.commit.seq))
+    end)
   end
+end
 
-  with_tracked_focus(function()
-    tl.view(tostring(node.commit.seq))
-  end)
+--- p: like <CR>, but focus stays here, for stepping through versions.
+local function on_preview()
+  local node = state.tree:get_node()
+  if node and node.kind == "commit" then
+    with_tracked_focus(function()
+      tl.view(tostring(node.commit.seq))
+    end, true)
+  end
 end
 
 --- c: checkout the highlighted commit into the tracked buffer. This is
@@ -250,7 +299,7 @@ local function on_checkout()
     -- tl.checkout already reported *why* it refused (unsaved changes,
     -- missing history, bad ref); only unsaved changes is recoverable
     -- here, so re-check that specific condition before offering to force.
-    if not vim.bo[vim.api.nvim_get_current_buf()].modified then
+    if not tl.has_unsaved_work(vim.api.nvim_get_current_buf()) then
       return
     end
 
@@ -296,9 +345,10 @@ function M.close()
   if not state then
     return
   end
-  pcall(vim.api.nvim_del_augroup_by_id, state.au_group)
-  state.split:unmount()
+  local s = state
   state = nil
+  pcall(vim.api.nvim_del_augroup_by_id, s.au_group)
+  s.split:unmount()
 end
 
 --- Open the sidebar, tracking whatever buffer is current when it opens.
@@ -313,7 +363,7 @@ function M.open()
   local split = Split({
     relative = "editor",
     position = "right",
-    size = 42,
+    size = 48,
     buf_options = {
       modifiable = false,
       filetype = "timeline-sidebar",
@@ -322,10 +372,13 @@ function M.open()
     },
     win_options = {
       number = false,
+      statuscolumn = "",
+      foldcolumn = "0",
       relativenumber = false,
       wrap = false,
       signcolumn = "no",
       cursorline = true,
+      winfixwidth = true,
     },
   })
   split:mount()
@@ -351,9 +404,25 @@ function M.open()
     end,
   })
 
+  vim.api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = "TimelineChanged",
+    callback = render,
+  })
+
+  -- :q, <C-w>c, :only... anything that isn't our own close().
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = group,
+    pattern = tostring(split.winid),
+    callback = function()
+      vim.schedule(M.close)
+    end,
+  })
+
   split:map("n", "q", M.close, { noremap = true })
   split:map("n", "<Esc>", M.close, { noremap = true })
   split:map("n", "<CR>", on_confirm, { noremap = true })
+  split:map("n", "p", on_preview, { noremap = true })
   split:map("n", "c", on_checkout, { noremap = true })
   split:map("n", "b", on_branch, { noremap = true })
 

@@ -11,7 +11,7 @@ of path.
 updates to show whatever file you're currently editing.
 
 Branches are the top-level tree nodes; commits nest underneath,
-newest first. A commit shared by more than one branch (an ancestor
+newest first, each with the lines it added and removed. A commit shared by more than one branch (an ancestor
 both descend from) appears once under each such branch -- that's the
 same thing `git log <branch>` shows you per branch.
 
@@ -21,6 +21,8 @@ Keys:
 <CR>   on a commit: open a read-only diff view of it in a split
        (see "Viewing vs. checkout" below) -- never touches your buffer
        on a branch: expand/collapse it
+p      preview: same as <CR>, but focus stays in the sidebar, so you can
+       step through versions
 c      check out the highlighted commit into the file you're tracking
        (destructive into that buffer -- see the safety notes below)
 b      branch off the highlighted commit, whether or not it's a tip
@@ -30,9 +32,11 @@ q      close the sidebar
 ## Viewing vs. checkout
 
 - **View** (`<CR>` in the sidebar, or `:TimelineShow {ref}`) opens the
-  historical content read-only in a `timeline://` buffer, diffed
-  against your current buffer (real diff mode: `]c`/`[c`, syntax
-  highlighting, the works). **Your working buffer is never touched.**
+  historical content read-only in a `timeline://` buffer on the left,
+  diffed against your file on the right (real diff mode: linked
+  scrolling, folded unchanged text, `]c`/`[c`). Opening another version
+  reuses the split; `q` closes it. **Your working buffer is never
+  touched.**
 - **Checkout** (`c` in the sidebar, or `:TimelineCheckout {ref}`) loads
   that version into your actual working buffer, so you can keep
   editing from there. This is the one that can affect your buffer.
@@ -50,6 +54,11 @@ snapshotted into the store as a stash first. List stashes with
 `:TimelineStashes`, and recover one exactly like viewing any other
 historical version with `:TimelineStashShow {n}` (a read-only diff, not
 an automatic re-application -- you decide what to carry over by hand).
+
+Checkout never writes to disk, so the buffer is marked modified whenever
+it differs from the file: `:q` warns you, and `:w` keeps the version. You
+can still move from one checked-out version to another freely; only your
+own edits count as unsaved changes.
 
 Automatically re-applying a stash on top of a different version is a v2+ feature
 
@@ -142,7 +151,7 @@ Full details: `:help timeline.nvim`.
 
 ```sh
 git clone --depth 1 https://github.com/MunifTanjim/nui.nvim.git .deps/nui.nvim
-for f in tests/smoke_*.lua; do nvim --headless -u NONE -c "luafile $f"; done
+scripts/test.sh                        # or: scripts/test.sh tests/smoke_diff.lua
 ```
 
 Tests assert real behavior end to end, including ones that drive the
