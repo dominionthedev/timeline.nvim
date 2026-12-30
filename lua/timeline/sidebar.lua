@@ -299,7 +299,7 @@ local function on_checkout()
     -- tl.checkout already reported *why* it refused (unsaved changes,
     -- missing history, bad ref); only unsaved changes is recoverable
     -- here, so re-check that specific condition before offering to force.
-    if not vim.bo[vim.api.nvim_get_current_buf()].modified then
+    if not tl.has_unsaved_work(vim.api.nvim_get_current_buf()) then
       return
     end
 

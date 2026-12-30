@@ -54,6 +54,11 @@ local pending_renames = {}
 -- closing/editing the buffer away, in which case nothing was recorded.
 local detached = {}
 
+-- bufnr -> content hash that checkout() last loaded. Such a buffer is
+-- 'modified', since it differs from the file, but until it's edited
+-- there is no unsaved work in it: the store already has every byte.
+local checked_out = {}
+
 --- Tell listeners (the sidebar) that some timeline's history changed. An
 --- event rather than a direct call because saves can finish much later,
 --- once a branch-name or link prompt is answered.
@@ -78,6 +83,27 @@ end
 
 local function set_buffer_content(bufnr, content)
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.split(content, "\n"))
+end
+
+--- Does this buffer hold work that exists nowhere else?
+---@param bufnr integer
+---@return boolean
+function M.has_unsaved_work(bufnr)
+  return vim.bo[bufnr].modified and store.hash(read_buffer_content(bufnr)) ~= checked_out[bufnr]
+end
+
+--- Put a stored version in the working buffer. Nothing is written to disk,
+--- so unless the file already says the same, the buffer is left modified:
+--- `:q` should warn that what's on screen hasn't been saved.
+local function load_into_buffer(bufnr, content, hash)
+  set_buffer_content(bufnr, content)
+  checked_out[bufnr] = hash
+  local ok, disk = pcall(vim.fn.readfile, vim.api.nvim_buf_get_name(bufnr))
+  local on_disk = ok and table.concat(disk, "\n")
+  if on_disk and vim.bo[bufnr].fileformat == "dos" then
+    on_disk = (on_disk .. "\n"):gsub("\r\n", "\n"):sub(1, -2)
+  end
+  vim.bo[bufnr].modified = on_disk ~= content
 end
 
 --- Look up the timeline_id tracking a path, if any.
@@ -327,11 +353,23 @@ function M.checkout(ref, force)
     return false
   end
 
+  -- Does this commit happen to be some branch's tip, just addressed by
+  -- seq/hash instead of by name? Then it's really a branch checkout.
+  -- Prefer the current branch: a fresh branch shares its parent's tip.
+  if not branch_name then
+    local current = index.current_branch(entry)
+    for name, branch_tip in pairs(entry.branches) do
+      if branch_tip.seq == commit.seq and (not branch_name or name == current) then
+        branch_name = name
+      end
+    end
+  end
+
   -- Safety guard: never silently clobber unsaved edits. This is checked
   -- here, after resolving the ref (so a bad ref fails before we even ask
   -- about unsaved changes) but before anything about the buffer changes.
   local bufnr = vim.api.nvim_get_current_buf()
-  if vim.bo[bufnr].modified then
+  if M.has_unsaved_work(bufnr) then
     if not force then
       vim.notify(
         "timeline.nvim: buffer has unsaved changes -- save first, or force checkout (stashes your changes instead of losing them)",
@@ -365,18 +403,9 @@ function M.checkout(ref, force)
     index.switch_branch(entry, branch_name)
     save_index(root, file_paths, timelines)
     detached[bufnr] = nil
-    set_buffer_content(bufnr, content)
-    vim.bo[bufnr].modified = false
+    load_into_buffer(bufnr, content, commit.hash)
     vim.notify(("timeline.nvim: switched to branch %q"):format(branch_name))
     return true
-  end
-
-  -- Does this commit happen to be some branch's tip, just addressed by
-  -- seq/hash instead of by name? Then it's really a branch checkout.
-  for name, branch_tip in pairs(entry.branches) do
-    if branch_tip.seq == commit.seq then
-      return M.checkout(name, force)
-    end
   end
 
   local content = store.get(root, commit.hash)
@@ -389,8 +418,7 @@ function M.checkout(ref, force)
   end
 
   detached[bufnr] = { timeline_id = id, root = root, hash = commit.hash, seq = commit.seq }
-  set_buffer_content(bufnr, content)
-  vim.bo[bufnr].modified = false
+  load_into_buffer(bufnr, content, commit.hash)
   vim.notify(
     ("timeline.nvim: viewing commit #%d %s (not a branch tip) -- saving will prompt for a new branch name"):format(
       commit.seq,
@@ -651,6 +679,7 @@ function M.setup(opts)
     group = group,
     callback = function(args)
       detached[args.buf] = nil
+      checked_out[args.buf] = nil
     end,
   })
 

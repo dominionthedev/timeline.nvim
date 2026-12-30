@@ -55,6 +55,11 @@ snapshotted into the store as a stash first. List stashes with
 historical version with `:TimelineStashShow {n}` (a read-only diff, not
 an automatic re-application -- you decide what to carry over by hand).
 
+Checkout never writes to disk, so the buffer is marked modified whenever
+it differs from the file: `:q` warns you, and `:w` keeps the version. You
+can still move from one checked-out version to another freely; only your
+own edits count as unsaved changes.
+
 Automatically re-applying a stash on top of a different version is a v2+ feature
 
 ## How it works

@@ -172,6 +172,11 @@ force it:
   - confirming the "stash and check out" prompt the sidebar's `c`
     mapping shows you when it hits the same guard.
 
+Checkout never writes to disk, so the buffer is left 'modified' whenever
+it differs from the file: `:q` warns you, and `:w` keeps the version. That
+alone doesn't count as unsaved changes here -- you can move from one
+checked-out version to another freely until you edit one.
+
 Forcing never silently discards your edit. The dirty content is
 snapshotted into the store as a STASH first -- store.put() writes the
 content, and a pointer to it (hash, timestamp, which commit it was

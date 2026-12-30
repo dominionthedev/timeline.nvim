@@ -128,10 +128,7 @@ do
     "v1",
     "'c' checks out into the working buffer after confirming the stash-and-proceed prompt"
   )
-  h.assert_true(
-    not vim.bo[file_bufnr].modified,
-    "the working buffer is clean after the confirmed checkout"
-  )
+  h.assert_true(vim.bo[file_bufnr].modified, "...and marks it as differing from the file on disk")
 
   sidebar.close()
 end

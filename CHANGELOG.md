@@ -20,6 +20,11 @@
 - Fixed `:w otherfile` recording a commit on the *current* file.
 - Fixed `:e!` after checking out an old commit still prompting for a
   branch name on the next save.
+- Checking out a version marks the buffer modified when it differs from the
+  file on disk, so `:q` no longer drops it without warning. Moving between
+  checked-out versions still isn't blocked: only your own edits are.
+- Fixed `:TimelineCheckout! {seq}` stashing unsaved work twice when the
+  commit was a branch's tip.
 - Sidebar: updates when you save (it only did on switching buffers), keeps
   branches you expanded, reopens properly after being closed with `:q`,
   shows an arrow on branches and `+added -removed` on commits, and has a
