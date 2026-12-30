@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Files that usually hold secrets are no longer recorded**: `.env`,
+  private keys, credentials and so on used to be copied into the store
+  like any other file. New `ignore` option to add patterns or undo the
+  defaults. History recorded before this is not deleted.
+- New `max_file_size` option, 1 MiB by default.
+- **Fixed history being lost with more than one Neovim open.** Saving at
+  the same moment could drop the other's history or fail with
+  "index.json is corrupt". Changes now happen under a lock and files are
+  replaced atomically (new module `fs.lua`), which also means a crash
+  can't corrupt the store.
+- **Fixed naming a branch like an existing one replacing it**, which lost
+  the commits only that branch led to. It's now refused.
+- The store is readable only by you; it used to follow your umask.
+- If a save can't be added to history, you get a message saying the file
+  itself was saved, not an error.
 - **Fixed other windows being pulled into the diff.** With a diff open,
   which-key, file explorers and anything else that opened a window were
   diffed along with your file, painting everything as changed. Setting

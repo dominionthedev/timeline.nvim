@@ -79,7 +79,37 @@ you're installing by hand, run: >vim
 tracking happen (`BufWritePost` for commits, `BufFilePre`/`BufFilePost`
 for renames, `BufReadCmd` for the `timeline://` viewer scheme) and
 registers the |timeline-commands|. Nothing is tracked before `setup()`
-runs. There are currently no configuration options.
+runs.
+
+Options, with their defaults: >lua
+    require("timeline").setup({
+      ignore = {},
+      max_file_size = 1024 * 1024,
+    })
+<
+                                                             *timeline-ignore*
+ignore ~
+    List of patterns for files to keep out of history. Every recorded
+    save copies the file into the store, so files that usually hold
+    secrets are ignored already: `.env` and friends, private keys,
+    credential files, encrypted files, password-manager temp files, and
+    anything under `.git/`. See `lua/timeline/filter.lua` for the list.
+    Your patterns are added to it.
+
+    Patterns are globs as in |autocmd-pattern|. One without a slash is
+    matched against the file name, one with a slash against the whole
+    path. The last match wins, and a leading `!` records the file after
+    all: >lua
+        ignore = { "*.log", "*/vendor/*", "!.npmrc" }
+<
+    `"!*"` as the first pattern turns the defaults off.
+
+    Ignoring a file stops new saves from being recorded. It does not
+    delete history that's already there.
+
+max_file_size ~
+    Files larger than this many bytes aren't recorded; you're told once
+    per buffer. `false` for no limit.
 
 ==============================================================================
 5. The sidebar                                            *timeline-sidebar*
@@ -299,6 +329,12 @@ thing that has to know which disk directory belongs to which real
 project; the disambiguated name itself is chosen once and never
 changed afterward.
 
+Several Neovims can save into one store at the same time: changes are
+made under a lock (`index.lock`, `meta.lock`), and files are replaced in
+one step, so a crash can't leave one half-written. A lock left by a
+Neovim that died is detected and removed. The store is readable only by
+you.
+
 ==============================================================================
 11. Scope: what this isn't                                  *timeline-scope*
 
@@ -337,7 +373,8 @@ A: nui.nvim is a real dependency (|timeline-requirements|) -- add it to
 
 Q: Nothing happens when I save a new file for the first time.
 A: Confirm `setup()` was called (|timeline-setup|), and that the buffer
-   has a real file path.
+   has a real file path. The file may also be ignored (|timeline-ignore|);
+   the sidebar and |:TimelineLog| say so if it is.
 
 Q: Can I see history across a whole project, not one file at a time?
 A: Not currently -- see |timeline-scope|. Everything operates on one

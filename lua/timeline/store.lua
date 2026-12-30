@@ -10,6 +10,8 @@
 -- Layout on disk (relative to the store root, e.g. `.nvim-timeline/`):
 --   objects/<hash[1:2]>/<hash>   -- raw content, one file per unique hash
 
+local fs = require("timeline.fs")
+
 local M = {}
 
 --- Hash content using Neovim's built-in sha256 (no native/bundled dep).
@@ -49,12 +51,8 @@ function M.put(root, content)
     return hash
   end
 
-  local dir = root .. "/objects/" .. hash:sub(1, 2)
-  vim.fn.mkdir(dir, "p")
-
-  local fd = assert(vim.loop.fs_open(path, "w", 420)) -- 0644
-  vim.loop.fs_write(fd, content, 0)
-  vim.loop.fs_close(fd)
+  fs.mkdir(root .. "/objects/" .. hash:sub(1, 2))
+  fs.write(path, content)
 
   return hash
 end
@@ -64,17 +62,7 @@ end
 ---@param hash string
 ---@return string|nil content nil if the hash isn't in the store
 function M.get(root, hash)
-  local path = object_path(root, hash)
-  local stat = vim.loop.fs_stat(path)
-  if not stat then
-    return nil
-  end
-
-  local fd = assert(vim.loop.fs_open(path, "r", 438))
-  local data = vim.loop.fs_read(fd, stat.size, 0)
-  vim.loop.fs_close(fd)
-
-  return data
+  return fs.read(object_path(root, hash))
 end
 
 return M

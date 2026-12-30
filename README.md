@@ -112,6 +112,10 @@ actually belongs to, and a project's real path is
 always used as the lookup key, so opening the same project two
 different ways never creates two stores.
 
+Several Neovims can save into one store at the same time: changes happen
+under a lock, and files are replaced in one step, so a crash can't leave
+one half-written. The store is readable only by you.
+
 ## Install (lazy.nvim)
 
 ```lua
@@ -123,6 +127,37 @@ different ways never creates two stores.
   end,
 }
 ```
+
+Options, with their defaults:
+
+```lua
+require("timeline").setup({
+  ignore = {},                 -- files to keep out of history, see below
+  max_file_size = 1024 * 1024, -- in bytes; false for no limit
+})
+```
+
+### Ignored files
+
+Every recorded save copies the file into the store, so files that usually
+hold secrets are ignored out of the box: `.env` and friends, private keys,
+credential files, encrypted files, password-manager temp files, and
+anything under `.git/`. The full list is in
+[`lua/timeline/filter.lua`](lua/timeline/filter.lua).
+
+`ignore` adds to that list:
+
+```lua
+ignore = {
+  "*.log",       -- no slash: matched against the file name
+  "*/vendor/*",  -- with a slash: matched against the whole path
+  "!.npmrc",     -- "!" records it after all, here undoing a default
+}
+```
+
+The last matching pattern wins, so `"!*"` as the first one turns the
+defaults off. Ignoring a file stops new saves from being recorded; it
+doesn't delete history that's already there.
 
 The sidebar is built directly on nui.nvim's `Split` and `Tree` -- not
 wrapped around telescope, snacks.nvim, or any other picker/sidebar
