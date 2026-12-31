@@ -1,8 +1,10 @@
 -- viewer.lua
 --
 -- Window mechanics for the read-only diff: one timeline:// buffer on the
--- left, the working file on the right. Knows nothing about timelines or
--- refs -- init.lua resolves those and hands over a url to load.
+-- left, the working file on the right. Or another timeline:// buffer on
+-- the right, which borrows the file's window until the diff is closed.
+-- Knows nothing about timelines or refs -- init.lua resolves those and
+-- hands over urls to load.
 --
 -- At most one viewer is open. Asking for another version swaps the buffer
 -- in the existing split, because stacked viewers turn into an unreadable
@@ -19,7 +21,8 @@ local M = {}
 ---@class ViewerState
 ---@field win integer           the timeline:// window
 ---@field file_win integer      the working file's window
----@field file_buf integer      what file_win showed when the diff began
+---@field right_buf integer     what file_win shows during the diff
+---@field borrowed integer|nil the file's buffer, when right_buf isn't it
 ---@field file_winbar string    file_win's own winbar, restored on close
 ---@field total_width integer   both panes together, to notice outside resizes
 ---@field group integer         augroup watching both windows
@@ -45,15 +48,32 @@ local function label(text)
   return " " .. text:gsub("%%", "%%%%")
 end
 
---- The working file's window, when `win` is the viewer comparing against
---- it. Lets "the current file" mean the obvious thing from inside a diff.
----@param win integer
----@return integer|nil
-function M.file_win_for(win)
-  if state and state.win == win and valid(state.file_win) then
-    return state.file_win
+--- Go from inside a diff to the file it's about, so that "the current
+--- file" means the obvious thing there. Does nothing elsewhere.
+function M.leave()
+  local win = vim.api.nvim_get_current_win()
+  if not state or not valid(state.file_win) then
+    return
   end
-  return nil
+  if win == state.win or (state.borrowed and win == state.file_win) then
+    local file_win = state.file_win
+    M.give_back()
+    vim.api.nvim_set_current_win(file_win)
+  end
+end
+
+--- End a comparison that has taken the file's window. One that has the
+--- file in it can stay.
+function M.give_back()
+  if state and state.borrowed then
+    M.close()
+  end
+end
+
+--- Show a buffer in a window, even if that hides unsaved work and
+--- 'hidden' is off: we're the ones who will bring it back.
+local function swap_buf(win, buf)
+  in_win(win, "keepalt hide buffer " .. buf)
 end
 
 --- End the comparison and put the file's window back how it was.
@@ -68,6 +88,23 @@ function M.close()
   if valid(s.file_win) then
     in_win(s.file_win, "diffoff")
     set_winbar(s.file_win, s.file_winbar)
+  end
+  local borrowed = s.borrowed
+  if borrowed and vim.api.nvim_buf_is_valid(borrowed) then
+    local home = s.file_win
+    if not valid(home) and valid(s.win) then
+      -- The file's own window was closed; it gets the remaining one.
+      home, s.win = s.win, nil
+      in_win(home, "diffoff")
+      set_winbar(home, s.file_winbar)
+    end
+    -- Unless something else was opened there meanwhile.
+    if
+      valid(home)
+      and vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(home)):match("^timeline://")
+    then
+      swap_buf(home, borrowed) -- Neovim remembers its scroll position
+    end
   end
   if valid(s.win) then
     -- Fails only for the last window, which :q on the file can leave us as.
@@ -141,7 +178,7 @@ local function watch(s)
           set_winbar(s.win, "")
           s.win = nil
           M.close()
-        elseif vim.api.nvim_win_get_buf(s.file_win) ~= s.file_buf then
+        elseif vim.api.nvim_win_get_buf(s.file_win) ~= s.right_buf then
           M.close()
         end
       end)
@@ -149,15 +186,32 @@ local function watch(s)
   })
 end
 
---- Show `url` diffed against the current window, and focus it.
----@param url string    timeline:// url; content comes from its BufReadCmd
+--- Load a timeline:// url; its content comes from the BufReadCmd.
+local function load(url)
+  local buf = vim.fn.bufadd(url)
+  vim.bo[buf].buflisted = false
+  return buf
+end
+
+local function map_close(buf)
+  vim.keymap.set("n", "q", M.close, { buffer = buf, nowait = true, desc = "Close timeline diff" })
+end
+
+--- Show a version diffed against the file in the current window, and focus
+--- it. Or, given a second version, that one against the first.
+---@param url string
 ---@param title string  what this version is, for the winbar
-function M.open(url, title)
+---@param newer { url: string, title: string }|nil
+function M.open(url, title, newer)
+  M.give_back()
   local file_win = vim.api.nvim_get_current_win()
   local file_buf = vim.api.nvim_get_current_buf()
 
   if
-    state and not (valid(state.win) and state.file_win == file_win and state.file_buf == file_buf)
+    state
+    and (
+      newer or not (valid(state.win) and state.file_win == file_win and state.right_buf == file_buf)
+    )
   then
     M.close()
   end
@@ -168,7 +222,7 @@ function M.open(url, title)
     state = {
       win = vim.api.nvim_get_current_win(),
       file_win = file_win,
-      file_buf = file_buf,
+      right_buf = file_buf,
       file_winbar = file_winbar,
       group = vim.api.nvim_create_augroup("TimelineViewer", { clear = true }),
     }
@@ -178,18 +232,24 @@ function M.open(url, title)
     in_win(state.win, "diffoff")
   end
 
-  local buf = vim.fn.bufadd(url)
-  vim.bo[buf].buflisted = false
+  local buf = load(url)
   vim.api.nvim_win_set_buf(state.win, buf)
-  vim.keymap.set("n", "q", M.close, { buffer = buf, nowait = true, desc = "Close timeline diff" })
+  map_close(buf)
+
+  local right_title = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(file_buf), ":t")
+    .. "  working file"
+  if newer then
+    state.borrowed = file_buf
+    state.right_buf = load(newer.url)
+    swap_buf(file_win, state.right_buf)
+    map_close(state.right_buf)
+    right_title = newer.title
+  end
 
   set_winbar(state.win, label(title))
-  set_winbar(
-    file_win,
-    label(vim.fn.fnamemodify(vim.api.nvim_buf_get_name(file_buf), ":t") .. "  working file")
-  )
+  set_winbar(file_win, label(right_title))
 
-  vim.api.nvim_set_current_win(state.win)
+  vim.api.nvim_set_current_win(newer and file_win or state.win)
   in_win(file_win, "diffthis")
   in_win(state.win, "diffthis")
   vim.cmd("syncbind")

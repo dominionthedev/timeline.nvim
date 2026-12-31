@@ -1,6 +1,31 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 - 2026-12-31
+
+First release. Needs Neovim 0.10 or newer and nui.nvim.
+
+- **History for every file you save**, which survives renaming, deleting
+  and recreating it, with branches. Kept under `stdpath("state")`, never
+  in your project.
+- **A sidebar** (`:TimelineView`) with each version and the lines it
+  added and removed.
+- **Diffs**: any version against your file (`<CR>`), or against the
+  version before it (`d`, new `:TimelineDiff`).
+- **Checkout** that never writes to disk by itself or drops unsaved work.
+- **Files that usually hold secrets are left out**, along with whatever
+  you add to `ignore` and anything over `max_file_size`.
+- **Commands to delete history**: `:TimelinePrune`, `:TimelineForget` and
+  `:TimelineForgetIgnored`.
+- **Safe with several Neovims open**, and against crashes mid-save.
+
+If you used it before this release: run `:TimelineForgetIgnored` once to
+erase copies of `.env` files, keys and the like made by earlier versions.
+
+# Development history
+
+What changed on the way to 0.1.0, newest first.
+
+## Before 0.1.0
 
 - **Files that usually hold secrets are no longer recorded**: `.env`,
   private keys, credentials and so on used to be copied into the store
@@ -101,7 +126,7 @@
 - Rewrote README.md for the new architecture (sidebar, storage location,
   view/checkout split, safety, stashes).
 
-## Unreleased (earlier)
+## Earlier
 
 - **The picker**: `:TimelineView`, built directly on nui.nvim (`Menu` +
   `Layout`), not wrapped around another picker plugin. Commit list with
@@ -125,7 +150,7 @@
 - `log.find` (used by `:TimelineCheckout`) now also accepts a bare
   `seq` number, not just a hash prefix.
 
-## Unreleased (earlier)
+## Earlier
 
 - Branching and checkout: `:TimelineBranch`, `:TimelineBranches`,
   `:TimelineCheckout`. Checkout never writes to disk on its own —
@@ -152,7 +177,7 @@
 - CI: wrapped each test in `timeout 30` so a future hang fails the
   build instead of stalling the runner indefinitely.
 
-## Unreleased (earlier)
+## Earlier
 
 - Initial v1 core: content-addressed store, identity index, lazy
   write-time correlation (exact-hash auto-link, same-basename prompt),

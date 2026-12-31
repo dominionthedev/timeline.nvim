@@ -139,6 +139,8 @@ Mappings (cursor in the sidebar): >
            on a branch: expand/collapse it
     p      preview: same as <CR>, but focus stays in the sidebar, for
            stepping through versions
+    d      diff: what the highlighted commit changed, compared with the
+           one before it (|:TimelineDiff|)
     c      check out the highlighted commit into the file you're
            tracking (destructive into that buffer -- see
            |timeline-safety|)
@@ -170,6 +172,15 @@ VIEW (safe, non-destructive)                            *:TimelineShow*
     its split. `q` in the viewer closes it, as does closing your file's
     window or editing a different file there; your window's own folding,
     scrolling and winbar settings are restored.
+
+DIFF (safe, non-destructive)                            *:TimelineDiff*
+:TimelineDiff {ref}
+    Also: `d` on a commit in the sidebar.
+
+    Shows what {ref} changed: that version on the right, the one before
+    it on the left, both read-only. Your file isn't part of this diff,
+    but its window is borrowed for it. `q` in either pane, or closing
+    one, brings the file back as you left it, unsaved edits included.
 
 CHECKOUT (can affect your buffer)                   *:TimelineCheckout*
 :TimelineCheckout[!] {ref}

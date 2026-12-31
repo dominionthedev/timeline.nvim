@@ -523,13 +523,12 @@ local function parse_timeline_url(name)
   return nil
 end
 
---- Run from inside the viewer, "this file" means the one being compared,
---- not the timeline:// buffer.
-local function leave_viewer()
-  local file_win = viewer.file_win_for(vim.api.nvim_get_current_win())
-  if file_win then
-    vim.api.nvim_set_current_win(file_win)
-  end
+local function describe_version(commit)
+  return ("#%d  %s  %s"):format(
+    commit.seq,
+    os.date("%Y-%m-%d %H:%M", commit.timestamp),
+    commit.hash:sub(1, 8)
+  )
 end
 
 --- :TimelineShow {ref} -- open a read-only diffed view of a commit or
@@ -537,7 +536,7 @@ end
 --- counterpart to checkout(): looking vs. loading.
 ---@param ref string
 function M.view(ref)
-  leave_viewer()
+  viewer.leave()
   local timeline = M.current_timeline()
   if not timeline then
     notify_no_history()
@@ -558,14 +557,46 @@ function M.view(ref)
     return
   end
 
-  local url = build_timeline_url(timeline.root, timeline.id, commit.seq)
+  viewer.open(build_timeline_url(timeline.root, timeline.id, commit.seq), describe_version(commit))
+end
+
+--- :TimelineDiff {ref} -- what a version changed: a read-only diff of it
+--- against the version before it. Your file isn't involved.
+---@param ref string
+function M.diff(ref)
+  viewer.leave()
+  local timeline = M.current_timeline()
+  if not timeline then
+    notify_no_history()
+    return
+  end
+
+  local commit, err = resolve_ref(timeline.root, timeline.id, timeline.entry, ref)
+  if err then
+    vim.notify("timeline.nvim: " .. err, vim.log.levels.ERROR)
+    return
+  end
+  if not commit.parent then
+    vim.notify(("timeline.nvim: #%d is the first version"):format(commit.seq))
+    return
+  end
+  local parent = log.find(timeline.root, timeline.id, tostring(commit.parent))
+  if not parent then
+    vim.notify(("timeline.nvim: the version before #%d was pruned"):format(commit.seq))
+    return
+  end
+  if parent.hash == commit.hash then
+    vim.notify(("timeline.nvim: #%d has the same content as #%d"):format(commit.seq, parent.seq))
+    return
+  end
+
   viewer.open(
-    url,
-    ("#%d  %s  %s"):format(
-      commit.seq,
-      os.date("%Y-%m-%d %H:%M", commit.timestamp),
-      commit.hash:sub(1, 8)
-    )
+    build_timeline_url(timeline.root, timeline.id, parent.seq),
+    describe_version(parent),
+    {
+      url = build_timeline_url(timeline.root, timeline.id, commit.seq),
+      title = describe_version(commit),
+    }
   )
 end
 
@@ -575,7 +606,7 @@ end
 --- looking at any other historical version.
 ---@param n integer
 function M.view_stash(n)
-  leave_viewer()
+  viewer.leave()
   local timeline = M.current_timeline()
   if not timeline then
     notify_no_history()
@@ -741,7 +772,7 @@ function M.forget(path, force)
   if path and path ~= "" then
     path = vim.fn.fnamemodify(path, ":p")
   else
-    leave_viewer()
+    viewer.leave()
     path = vim.api.nvim_buf_get_name(0)
   end
   local files = cleanup.find(function(recorded)
@@ -822,7 +853,7 @@ function M.prune(limit, force)
   end
   local keep = unit == "d" and { since = os.time() - count * 24 * 60 * 60 } or { count = count }
 
-  leave_viewer()
+  viewer.leave()
   local file_path = vim.api.nvim_buf_get_name(0)
   local project =
     paths.project_root(file_path ~= "" and file_path or vim.fn.getcwd() .. "/any file")
@@ -1004,6 +1035,10 @@ function M.setup(opts)
 
   vim.api.nvim_create_user_command("TimelineShow", function(cmd_opts)
     M.view(cmd_opts.args)
+  end, { nargs = 1 })
+
+  vim.api.nvim_create_user_command("TimelineDiff", function(cmd_opts)
+    M.diff(cmd_opts.args)
   end, { nargs = 1 })
 
   vim.api.nvim_create_user_command("TimelineBranch", function(cmd_opts)
