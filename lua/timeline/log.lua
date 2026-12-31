@@ -35,6 +35,33 @@ function M.append(root, id, commit)
   fs.append_line(log_path(root, id), vim.json.encode(commit))
 end
 
+--- Replace a timeline's log.
+---@param root string
+---@param id string
+---@param commits Commit[]
+function M.write(root, id, commits)
+  local lines = vim.tbl_map(vim.json.encode, commits)
+  fs.write(log_path(root, id), table.concat(lines, "\n") .. "\n")
+end
+
+--- Delete a timeline's log.
+---@param root string
+---@param id string
+function M.remove(root, id)
+  fs.remove(log_path(root, id))
+end
+
+--- Every timeline that has a log, whether or not the index knows it.
+---@param root string
+---@return string[]
+function M.ids(root)
+  local ids = {}
+  for _, path in ipairs(fs.files(root .. "/log")) do
+    table.insert(ids, path:match("([^/]+)%.jsonl$"))
+  end
+  return ids
+end
+
 --- Read every commit for a timeline, in append order.
 ---@param root string
 ---@param id string

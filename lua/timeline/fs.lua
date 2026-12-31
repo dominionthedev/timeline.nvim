@@ -108,6 +108,37 @@ function M.append_line(path, line)
   end
 end
 
+--- Every file under a directory, at any depth.
+---@param dir string
+---@return string[]
+function M.files(dir)
+  local found = {}
+  for name, kind in vim.fs.dir(dir) do
+    local path = dir .. "/" .. name
+    if kind == "directory" then
+      vim.list_extend(found, M.files(path))
+    else
+      table.insert(found, path)
+    end
+  end
+  return found
+end
+
+--- Delete a file, if it's there.
+---@param path string
+---@return integer bytes its size
+function M.remove(path)
+  local stat = uv.fs_stat(path)
+  if not stat then
+    return 0
+  end
+  local ok, err = uv.fs_unlink(path)
+  if not ok then
+    error("timeline.nvim: could not delete: " .. err)
+  end
+  return stat.size
+end
+
 --- Create a file only if it doesn't exist: the atomic step locks rely on.
 local function create_exclusive(path, data)
   local fd, err, code = uv.fs_open(path, "wx", PRIVATE_FILE)

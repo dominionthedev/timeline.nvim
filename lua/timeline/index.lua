@@ -37,6 +37,16 @@ M.DEFAULT_BRANCH = "main"
 ---@field path string      path at the time of stashing
 ---@field timestamp integer
 
+--- Run fn while no other Neovim can change this store.
+---@generic T
+---@param root string
+---@param fn fun(): T
+---@return T
+function M.exclusive(root, fn)
+  fs.mkdir(root)
+  return fs.with_lock(root .. "/index.lock", fn)
+end
+
 --- Change the index: load it, let fn modify it, save it. All of that
 --- happens under a lock, because another Neovim saving in between would
 --- have its changes overwritten. For the same reason, don't carry entries
@@ -47,8 +57,7 @@ M.DEFAULT_BRANCH = "main"
 ---   return false to leave the index as it was
 ---@return T
 function M.update(root, fn)
-  fs.mkdir(root)
-  return fs.with_lock(root .. "/index.lock", function()
+  return M.exclusive(root, function()
     local paths, timelines = M.load(root)
     local result = fn(paths, timelines)
     if result ~= false then

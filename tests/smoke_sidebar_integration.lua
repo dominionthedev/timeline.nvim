@@ -179,4 +179,32 @@ do
   sidebar.close()
 end
 
+-- After pruning, there's nothing to compare the oldest version with.
+do
+  local pruned = "/tmp/timeline-test-sidebar-pruned"
+  h.fresh_project(pruned)
+  for i = 1, 3 do
+    h.write_file(pruned .. "/f.txt", ("line\n"):rep(i))
+  end
+  sidebar.close()
+  sidebar.open()
+  vim.cmd("wincmd p")
+  vim.cmd("TimelinePrune! 2")
+  local shown = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.bo[buf].filetype == "timeline-sidebar" then
+      shown = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    end
+  end
+  h.assert_eq(#shown, 3, "the sidebar drops pruned versions right away")
+  h.assert_true(
+    (shown[2] or ""):find("+1", 1, true),
+    "a version with a predecessor shows its counts"
+  )
+  h.assert_true(
+    not (shown[3] or "+"):find("+", 1, true),
+    "one whose predecessor was pruned shows none"
+  )
+end
+
 h.finish()

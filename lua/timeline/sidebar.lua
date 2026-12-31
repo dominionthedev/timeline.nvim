@@ -89,6 +89,10 @@ end
 local stat_cache = {}
 
 local function commit_stat(root, commit, parent_hash)
+  if commit.parent and not parent_hash then
+    -- What it changed is unknown once the version before it is pruned.
+    return nil
+  end
   local key = (parent_hash or "") .. ":" .. commit.hash
   if not stat_cache[key] then
     local new = store.get(root, commit.hash)

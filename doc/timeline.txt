@@ -105,7 +105,7 @@ ignore ~
     `"!*"` as the first pattern turns the defaults off.
 
     Ignoring a file stops new saves from being recorded. It does not
-    delete history that's already there.
+    delete history that's already there: see |:TimelineForgetIgnored|.
 
 max_file_size ~
     Files larger than this many bytes aren't recorded; you're told once
@@ -300,6 +300,30 @@ decreasing `seq` always can.
     switch to it. Requires at least one commit already. To branch from
     an arbitrary commit that isn't the current tip, use the sidebar's
     `b` mapping instead (|timeline-sidebar|).
+
+                                                           *:TimelinePrune*
+:TimelinePrune[!] {count}
+:TimelinePrune[!] {days}d
+    Delete old versions of every file in the current project, keeping
+    the newest {count} on each branch, or those from the last {days}
+    days. A branch's latest version is always kept, and so are stashes.
+
+                                                          *:TimelineForget*
+:TimelineForget[!] [path]
+    Erase everything recorded for a file: all versions, branches and
+    stashes. Defaults to the current buffer's file. The file itself isn't
+    touched, and neither are copies Neovim keeps elsewhere, such as
+    |undo-persistence| files. New saves are recorded again unless the
+    file is ignored (|timeline-ignore|).
+
+                                                   *:TimelineForgetIgnored*
+:TimelineForgetIgnored[!]
+    Erase everything recorded for files that are ignored now, in every
+    project. Meant for files saved before they were ignored. Lists them
+    first.
+
+These three ask for confirmation unless `!` is given. They can't be
+undone.
 
 See |timeline-view-vs-checkout| for :TimelineShow and
 :TimelineCheckout, and |timeline-safety| for :TimelineStashes and

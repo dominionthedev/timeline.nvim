@@ -157,7 +157,8 @@ ignore = {
 
 The last matching pattern wins, so `"!*"` as the first one turns the
 defaults off. Ignoring a file stops new saves from being recorded; it
-doesn't delete history that's already there.
+doesn't delete history that's already there. `:TimelineForgetIgnored`
+does that.
 
 The sidebar is built directly on nui.nvim's `Split` and `Tree` -- not
 wrapped around telescope, snacks.nvim, or any other picker/sidebar
@@ -177,8 +178,19 @@ plugin -- so it's the one real dependency.
 - `:TimelineBranches` — list branches for the current file.
 - `:TimelineStashes` / `:TimelineStashShow {n}` — list and view stashes
   created by forced checkouts.
+- `:TimelinePrune[!] {limit}` — delete old versions of every file in the
+  current project. `20` keeps the newest 20 on each branch, `30d` those
+  from the last 30 days. A branch's latest version and your stashes are
+  always kept.
+- `:TimelineForget[!] [path]` — erase everything recorded for a file, by
+  default the current one. The file itself isn't touched.
+- `:TimelineForgetIgnored[!]` — the same for every file, in any project,
+  that is ignored now but has history from before.
 - `:TimelineLog` — print the raw commit log for the current file
   (mainly a debugging aid; the sidebar is the real way to browse).
+
+Pruning and forgetting ask first, unless `!` is given, and can't
+be undone.
 
 Full details: `:help timeline.nvim`.
 
