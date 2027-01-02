@@ -5,9 +5,11 @@ sidebar — the part vim's `undofile` can't do: a file's history survives
 being deleted and recreated, because identity is tracked independently
 of path.
 
+![A version of cart.lua diffed against the one before it, with the file's history in the sidebar](assets/screenshot.png)
+
 ## The sidebar
 
-`:TimelineView` opens a persistent sidebar, it stays open and
+`:TimelineView` opens a persistent sidebar. It stays open and
 updates to show whatever file you're currently editing.
 
 Branches are the top-level tree nodes; commits nest underneath,
@@ -23,6 +25,8 @@ Keys:
        on a branch: expand/collapse it
 p      preview: same as <CR>, but focus stays in the sidebar, so you can
        step through versions
+d      diff: what the highlighted commit changed, compared with the one
+       before it
 c      check out the highlighted commit into the file you're tracking
        (destructive into that buffer -- see the safety notes below)
 b      branch off the highlighted commit, whether or not it's a tip
@@ -37,6 +41,9 @@ q      close the sidebar
   scrolling, folded unchanged text, `]c`/`[c`). Opening another version
   reuses the split; `q` closes it. **Your working buffer is never
   touched.**
+- **Diff** (`d` in the sidebar, or `:TimelineDiff {ref}`) shows what that
+  version changed, against the one before it. It borrows your file's
+  window; `q` brings the file back as you left it, unsaved edits included.
 - **Checkout** (`c` in the sidebar, or `:TimelineCheckout {ref}`) loads
   that version into your actual working buffer, so you can keep
   editing from there. This is the one that can affect your buffer.
@@ -169,6 +176,8 @@ plugin -- so it's the one real dependency.
 - `:TimelineView` — toggle the sidebar.
 - `:TimelineShow {ref}` — view a branch or commit read-only, diffed.
   Never touches your buffer.
+- `:TimelineDiff {ref}` — what a branch's latest version or a commit
+  changed, against the version before it. Never touches your buffer.
 - `:TimelineCheckout[!] {ref}` — load a branch or commit into the
   current buffer. `{ref}` accepts a branch name, a bare seq number
   (e.g. `7`), or a hash prefix. Refuses on unsaved changes unless `!`

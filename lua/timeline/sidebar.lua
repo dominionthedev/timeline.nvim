@@ -234,6 +234,7 @@ local function with_tracked_focus(fn, restore_sidebar_focus)
   end
 
   local sidebar_winid = state.split.winid
+  require("timeline.viewer").give_back()
   local winid = vim.fn.bufwinid(bufnr)
   if winid == -1 then
     vim.cmd("topleft vsplit")
@@ -282,6 +283,16 @@ local function on_preview()
     with_tracked_focus(function()
       tl.view(tostring(node.commit.seq))
     end, true)
+  end
+end
+
+--- d: what the highlighted commit changed.
+local function on_diff()
+  local node = state.tree:get_node()
+  if node and node.kind == "commit" then
+    with_tracked_focus(function()
+      tl.diff(tostring(node.commit.seq))
+    end)
   end
 end
 
@@ -431,6 +442,7 @@ function M.open()
   split:map("n", "<Esc>", M.close, { noremap = true })
   split:map("n", "<CR>", on_confirm, { noremap = true })
   split:map("n", "p", on_preview, { noremap = true })
+  split:map("n", "d", on_diff, { noremap = true })
   split:map("n", "c", on_checkout, { noremap = true })
   split:map("n", "b", on_branch, { noremap = true })
 
